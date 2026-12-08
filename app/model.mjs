@@ -1,6 +1,7 @@
+import {newActivity} from './activity.mjs'
 import {attributeFlow,cashFlowSummary,flowKinds} from './ledger.mjs'
 
-export const VERSION = 4
+export const VERSION = 5
 export const MAX = 999999999999
 export const kinds = { daily:'日常现金', emergency:'应急资金', short:'短期储蓄', invest:'长期投资', debt:'负债' }
 export const incomeKinds = { salary:'月度工资', bonus:'一次性奖金／补发', other:'其他收入' }
@@ -12,7 +13,7 @@ export const keys = ['living','near','reserve','debt','goal','invest','hold']
 export const uid = () => globalThis.crypto.randomUUID?.() ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,'0')).join('')
 export const today = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
 export const time = () => new Date().toISOString()
-export const empty = () => ({ version:VERSION, rev:0, accounts:[], snapshots:[], goals:[], plans:[], holdings:[], records:[], notes:[], lastBackup:null, settings:{ monthly:null, due:null, emergencyMonths:3, highApr:8, targetInvest:null, risk:'unknown', strategy:'', theme:'auto' } })
+export const empty = () => ({ version:VERSION, rev:0, accounts:[], snapshots:[], goals:[], plans:[], holdings:[], records:[], notes:[], activity:newActivity(), lastBackup:null, settings:{ monthly:null, due:null, emergencyMonths:3, highApr:8, targetInvest:null, risk:'unknown', strategy:'', theme:'auto' } })
 export const sum = (values) => values.reduce((total, value) => total + value, 0)
 export const yuan = n => n == null ? '' : (n / 100).toFixed(2).replace(/\.00$/,'')
 export function cents(value, {optional=false, signed=false} = {}) {

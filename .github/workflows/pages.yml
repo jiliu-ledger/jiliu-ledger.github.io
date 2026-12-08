@@ -59,7 +59,7 @@ jobs:
       - name: Check out the published upgrade baseline
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: 70c7e0514d99fa87256b0db44afb43cfe7e5d141 # Published V1.0.2
+          ref: be31aefc4bb553977e4536e6ca06acaa5ab0ea7e # Published V1.1.0
           path: .published-baseline
           persist-credentials: false
 

@@ -1,3 +1,4 @@
+import {marketCnyStockCode} from './market.mjs'
 import {parseUnits, validSecurity} from './portfolio.mjs'
 
 export const NAV_ORIGIN = 'https://quantsource.cc'
@@ -86,7 +87,10 @@ function catalogueEntry(row) {
   const nameKey = normalize(name)
   if (/美元|港元|港币|外币|欧元|日元|澳元|英镑|新币|\b(?:USD|HKD|EUR|JPY|AUD|GBP|SGD)\b/i.test(name)) return null
   if (/货币型|REIT/i.test(type) || /货币ETF|REIT|封闭式基金/i.test(nameKey)) return null
-  if (/ETF|交易型开放式/.test(nameKey) && !/联接|连接/.test(nameKey)) return null
+  if (/ETF|交易型开放式/.test(nameKey) && !/联接|连接/.test(nameKey)) {
+    const security=marketCnyStockCode(code)
+    return security?.kind==='etf'?{name,nameKey,security,requiresCurrencyConfirmation:false}:null
+  }
   const qdii = /QDII/i.test(name) || /QDII|海外|境外/i.test(type)
   if (!qdii && !/混合|指数|股票|债券|FOF|商品/i.test(type)) return null
   return {
@@ -119,7 +123,14 @@ export async function searchPublicFunds(query, options = {}) {
   const keyword = normalize(query)
   if (keyword.length < 2 || keyword.length > 80 || (/^\d+$/.test(keyword) && !publicCode(keyword))) return []
   const entries = await publicFundCatalogue(options)
-  return entries.filter(({security, nameKey}) => publicCode(keyword) ? security.code === keyword : nameKey.includes(keyword))
+  const fuzzy=(name,query)=>{
+    if(name.includes(query))return true
+    if(query.length<3||!/[\u4e00-\u9fff]/.test(query))return false
+    let cursor=0
+    for(const ch of query){const i=name.indexOf(ch,cursor);if(i<0||i-cursor>12)return false;cursor=i+1}
+    return true
+  }
+  return entries.filter(({security, nameKey}) => publicCode(keyword) ? security.code === keyword : fuzzy(nameKey, keyword))
     .sort((a, b) => Number(b.nameKey.startsWith(keyword)) - Number(a.nameKey.startsWith(keyword))
       || a.name.length - b.name.length || a.security.code.localeCompare(b.security.code))
     .slice(0, 20).map(({name, security, requiresCurrencyConfirmation}) =>

@@ -40,3 +40,23 @@ dialog{color:var(--ink);background:var(--surface);border:1px solid var(--line);b
 .form-chunk .fields{margin:5px 0}
 .muted-action{display:flex;align-items:center;gap:7px;padding:7px 0}
 @media(min-width:720px){.home-cols{grid-template-columns:1.35fr .9fr}.home-cols .hero{padding:21px 22px 20px}.home-cols .hero .chart{height:118px}}
+
+/* Portfolio and local inbox use the same visual palette and spacing scale. */
+.holding-card {display:grid;gap:.75rem;padding:.9rem;margin:.8rem 0;border:1px solid var(--line);border-radius:1rem;min-width:0}
+.holding-top {display:flex;justify-content:space-between;gap:.65rem;align-items:flex-start;min-width:0}
+.holding-top h3 {font-size:1rem;line-height:1.25;margin:0 0 .25rem;overflow-wrap:anywhere}
+.holding-top small,.holding-value small {display:block}
+.holding-value {text-align:right;flex-shrink:0}
+.cash-figure,.cash-metrics strong {font-variant-numeric:tabular-nums;white-space:nowrap}
+.holding-value .cash-figure {font-size:clamp(.9rem,4.4vw,1.25rem)}
+.holding-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem .5rem}
+.holding-grid div {display:grid;gap:.15rem;min-width:0}
+.holding-grid b {font-size:.86rem;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.holding-filters {display:grid;grid-template-columns:1fr 1fr;gap:.7rem;margin:.8rem 0 .45rem}
+.holding-card .quiet,.ledger-entry .quiet {min-height:44px}
+.cash-metrics {display:flex;flex-wrap:wrap;gap:.6rem;margin:.6rem 0}
+.cash-metrics>div {flex:1 1 96px;min-width:0}
+.cash-metrics strong {overflow:hidden;text-overflow:ellipsis;font-size:clamp(.85rem,3.8vw,1.15rem)}
+.ledger-entry,.pending-fund {border-bottom:1px solid var(--line);padding:.4rem 0}
+.covered {accent-color:#2f9765}
+@media (max-width:360px){.holding-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.holding-value .cash-figure{font-size:.88rem}}

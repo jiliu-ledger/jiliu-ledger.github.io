@@ -21,6 +21,8 @@ internal static class Serve
         {"market.mjs", "text/javascript; charset=utf-8"}, {"nav.mjs", "text/javascript; charset=utf-8"},
         {"portfolio.mjs", "text/javascript; charset=utf-8"}, {"quotes.mjs", "text/javascript; charset=utf-8"},
         {"planning.mjs", "text/javascript; charset=utf-8"}, {"ledger.mjs", "text/javascript; charset=utf-8"},
+        
+        {"activity-ui.mjs", "text/javascript; charset=utf-8"}, {"activity.mjs", "text/javascript; charset=utf-8"}, {"bills.mjs", "text/javascript; charset=utf-8"}, {"xlsx-bills.mjs", "text/javascript; charset=utf-8"},
         {"backup.mjs", "text/javascript; charset=utf-8"}, {"sw.js", "text/javascript; charset=utf-8"},
         {"shell-release.js", "text/javascript; charset=utf-8"}, {"manifest.webmanifest", "application/manifest+json"},
         {"icon-192.png", "image/png"}, {"icon-512.png", "image/png"}

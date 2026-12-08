@@ -14,7 +14,9 @@ const etfNames=[
   ['510300','沪深300ETF华泰柏瑞','华泰柏瑞沪深300ETF'],
   ['510880','红利ETF华泰柏瑞','华泰柏瑞上证红利ETF'],
   ['513100','纳指ETF国泰','国泰纳斯达克100QDIIETF'],
-  ['513500','标普500ETF博时','博时标普500ETF']
+  ['513500','标普500ETF博时','博时标普500ETF'],
+  ['515450','红利低波50ETF南方','南方标普中国A股大盘红利低波50交易型开放式指数证券投资基金 红利50'],
+  ['510500','中证500ETF南方','南方中证500交易型开放式指数证券投资基金']
 ]
 const dayMillis=86_400_000
 const catalogLifetime=12*60*60*1000
@@ -119,13 +121,40 @@ function latestListedPrice(payload, security, {start_date,end_date}) {
   return latest
 }
 
+async function alternateMarketQuote(instrument,options){
+  const target=new URL('https://api.ashareapi.com/v1/quote')
+  target.searchParams.set('code',instrument.market+instrument.code)
+  const signal=options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(7500)]):AbortSignal.timeout(7500)
+  const response=await (options.backup??globalThis.fetch)(target,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',
+    cache:'no-store',redirect:'error',headers:{Accept:'application/json'},signal})
+  if(!response.ok)return null
+  const result=await response.json()
+  const row=result.data?.[0]
+  const now=new Date(options.now??Date.now()), asia=new Date(now.valueOf()+28800000)
+  if(result.ok!==true||result.endpoint!=='quote'||result.stale||result.degraded||!Array.isArray(result.data)||
+    !validDay(row?.date)||row.date>asia.toISOString().slice(0,10)||now-Date.parse(row.date+'T00:00:00+08:00')>12*dayMillis)return null
+  const price=parseUnits(row.last,{positive:true})
+  return {security:instrument,name:instrument.code,quote:{kind:'price',price,date:row.date,at:null,source:'A股数据 API · 行情快照'}}
+}
+
 export async function fetchPublicMarketQuote(security, options={}) {
   if(!supportsPublicMarketQuote(security))return null
   const instrument=marketCnyStockCode(symbolFor(security))
   const dates=chinaWindow(options.now)
-  const result=await publicRows(history,{symbol:symbolFor(instrument),frequency:'1d',...dates,
-    adjustment:'none',timeout:'8'},options)
-  return latestListedPrice(result,instrument,dates)
+  const firstAlternate=!options.fetcher&&instrument.kind==='etf'
+  if(firstAlternate){
+    try{const value=await alternateMarketQuote(instrument,options);if(value)return value}catch{}
+  }
+  let failure
+  try{
+    const result=await publicRows(history,{symbol:symbolFor(instrument),frequency:'1d',...dates,adjustment:'none',timeout:'8'},options)
+    const price=latestListedPrice(result,instrument,dates)
+    if(price)return price
+  }catch(error){failure=error}
+  if(firstAlternate||options.fetcher&&!options.backup||options.signal?.aborted){if(failure)throw failure;return null}
+  try{const fallback=await alternateMarketQuote(instrument,options);if(fallback)return fallback}catch{}
+  if(failure)throw failure
+  return null
 }
 
 function toCatalog(payload, endpoint, market) {
@@ -160,9 +189,11 @@ export async function searchPublicMarket(query, options={}) {
     (name+' '+alias).toLocaleLowerCase('zh-CN').includes(keyword))
   if(etfs.length)return etfs.map(([code,name])=>({security:marketCnyStockCode(code),name}))
   if(security) {
-    const result=await fetchPublicMarketQuote(security,options)
-    if(result)return [{security:result.security,name:result.name,quote:result.quote}]
-    return []
+    try{
+      const result=await fetchPublicMarketQuote(security,options)
+      if(result)return [{security:result.security,name:result.name,quote:result.quote}]
+    }catch(error){if(options.signal?.aborted)throw error}
+    return [{security,name:'证券 '+security.code,unverified:true}]
   }
   if(/^[A-Za-z.0-9]+$/.test(text)&&!/[A-Za-z]{2}/.test(text))return []
   const jobs=await Promise.allSettled(catalogRequests.map(request=>fetchCatalog(request,options)))
@@ -180,4 +211,14 @@ export async function searchPublicMarket(query, options={}) {
   matched.sort((a,b)=>Number(b.name===text)-Number(a.name===text)||
     Number(b.name.startsWith(text))-Number(a.name.startsWith(text))||a.security.code.localeCompare(b.security.code))
   return matched.slice(0,16).map(({security,name})=>({security,name}))
+}
+
+export async function fetchDividendNotices(security,options={}){
+  if(!supportsPublicMarketQuote(security)||security.kind!=='stock')return []
+  const key='stock_cn_history_dividend_detail'
+  const payload=await publicRows(key,{symbol:symbolFor(security),indicator_id:'dividend'},options)
+  const rows=confirmedRows(payload,key,2000)
+  return rows.filter(r=>r?.progress==='实施'&&validDay(r.announcement_date)&&validDay(r.ex_rights_ex_dividend_date))
+    .sort((a,b)=>b.announcement_date.localeCompare(a.announcement_date)).slice(0,10)
+    .map(r=>({notice:r.announcement_date,ex:r.ex_rights_ex_dividend_date,register:validDay(r.equity_registration_date)?r.equity_registration_date:null}))
 }

@@ -167,6 +167,7 @@ function acceptsQuote(previous, incoming, after) {
   if (!previous) return true
   if (incoming.date!==previous.date) return incoming.date>previous.date
   if (previous.kind==='manual'||previous.kind==='adjusted') return true
+  if(previous.kind==='price'&&!previous.source.includes('行情快照')&&incoming.source.includes('行情快照'))return false
   if (previous.at && (!incoming.at||incoming.at<previous.at)) return false
   return ['kind','price','date','at','source'].some(field=>incoming[field]!==previous[field])
 }
@@ -253,7 +254,7 @@ export function recordPositionTrade(state, input, at) {
   const record={id,accountId:account.id,kind,date,amount,note:(input.note??'').trim(),trade:{holdingId,quantity,basisChange,realized}}
   let balance=account.balance
   if (tracked(account)) {
-    const cash=account.portfolioCash+(buys?-amount:sells||dividend?amount:0)
+    const cash=account.portfolioCash+(input.updateCash===false?0:buys?-amount:sells||dividend?amount:0)
     if (!money(cash)) throw Error(buys?'账户可用现金不足。请先记录入金或核对现金余额。':'交易导致现金余额超出可用范围。')
     balance=portfolioBalance(state,account.id,cash,revised)
     account.portfolioCash=cash

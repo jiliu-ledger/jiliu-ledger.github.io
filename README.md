@@ -1,4 +1,4 @@
-# 积流 V1.1 · 私人财富管理与目标助手
+# 积流 V1.2 · 私人财富管理与目标助手
 
 用户入口见 [开始使用.md](开始使用.md)。维护约束见 [AGENTS.md](AGENTS.md)。[版本记录](CHANGELOG.md) 与 [最终验收](TEST-RESULTS.md) 随包保存。
 
@@ -38,10 +38,12 @@ node tests/browser.mjs '<端到端测试临时目录>'
 node tests/upgrade.mjs '<升级测试临时目录>' '<上一正式版的 app 目录>'
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools/Build-Launcher.ps1
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File tests/phone-certificate.ps1 -Directory '<TLS 测试临时目录>'
-node tools/build-shell.mjs 1.1.0
-node tools/build-shell.mjs 1.1.0 --check
+node tools/build-shell.mjs 1.2.0
+node tools/build-shell.mjs 1.2.0 --check
 ```
 
 Windows 回环和 Edge 兼容回归在含 Windows 启动器的本地开发包运行。`JILIU_EDGE` 可指定 Edge 位置。C# 启动器和证书源码及其测试属于旧 Windows 和局域网备用入口。正式 iPhone 入口使用公开托管提供的 HTTPS，正式发布请使用 `tools/stage-pages.mjs` 输出的受审查静态目录，保留相对资源路径和标准 JavaScript MIME。更改外壳文件后重建指纹清单，发布前检查文件完整性。
 
-IndexedDB 数据库名称 `jiliu-wealth`、对象存储 `journal`、记录键 `state` 保持不变。账本结构版本为 4，支持读取旧版本 1、2、3。读取旧账本时先在内存迁移，首次成功保存时以单笔事务落盘。恢复是显式覆盖，也使用本机修订号检查。浏览器的严格持久化是写入提示，应用可请求浏览器保留存储，并通过用户备份应对清理或回收。[IndexedDB 持久化语义](https://www.w3.org/TR/IndexedDB-3/#dom-idbtransactiondurability-strict) · [WebKit 存储政策](https://webkit.org/blog/14403/updates-to-storage-policy/)
+IndexedDB 数据库名称 `jiliu-wealth`、对象存储 `journal`、记录键 `state` 保持不变。账本结构版本为 5，支持读取旧版本 1、2、3、4。通知、账单、分红及生活目标可通过原完整 JSON 备份恢复。读取旧账本时先在内存迁移，首次成功保存时以单笔事务落盘。恢复是显式覆盖，也使用本机修订号检查。浏览器的严格持久化是写入提示，应用可请求浏览器保留存储，并通过用户备份应对清理或回收。[IndexedDB 持久化语义](https://www.w3.org/TR/IndexedDB-3/#dom-idbtransactiondurability-strict) · [WebKit 存储政策](https://webkit.org/blog/14403/updates-to-storage-policy/)
+
+- [iPhone 通知采集与账单导入](通知与账单.md)

@@ -2,6 +2,8 @@ import { empty,VERSION,MAX,kinds,goalKinds,terms,risks,incomeKinds,recordKinds,k
 import { flowKinds } from './ledger.mjs'
 import { securityKey, tracked, validPositionHolding, validTradeRecord } from './portfolio.mjs'
 
+import {newActivity,checkActivity} from './activity.mjs'
+
 export const BACKUP_MAX_BYTES = 64*1024*1024
 const format = 'jiliu-wealth-backup'
 const object=x=>x!==null && typeof x==='object' && !Array.isArray(x)
@@ -120,6 +122,7 @@ export function validate(s) {
     (n.kind===undefined||['analysis','plan'].includes(n.kind))&&(n.reviewOn===undefined||optional(n.reviewOn,date))&&
     (n.completedAt===undefined||optional(n.completedAt,timestamp)))) fail('建议与计划')
   if (!rows(s.plans,validPlan)) fail('收入方案')
+  checkActivity(s)
   return s
 }
 
@@ -147,6 +150,7 @@ export function migrate(s) {
   }
   if (s?.version===2) s={...s,version:3}
   if (s?.version===3) s={...s,version:4}
+  if (s?.version===4) s={...s,version:5,activity:newActivity()}
   if (s?.version!==VERSION) throw Error('账本版本暂不支持，请使用能够读取该版本的积流。')
   return validate(s)
 }

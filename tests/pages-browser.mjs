@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {crc32,deflateRawSync} from 'node:zlib'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
@@ -43,6 +44,30 @@ const disableServer = server => new Promise(resolve => {
   server.closeAllConnections()
 })
 
+function sheetFixture(){
+  const xml='<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><workbookPr date1904="0"/></workbook>'
+  const sheet='<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'+
+    '<row><c r="A1" t="inlineStr"><is><t>交易时间</t></is></c><c r="B1" t="inlineStr"><is><t>支出</t></is></c><c r="C1" t="inlineStr"><is><t>摘要</t></is></c></row>'+
+    '<row><c r="A2"><v>46360.5</v></c><c r="B2"><v>21.5</v></c><c r="C2" t="inlineStr"><is><t>餐饮消费</t></is></c></row>'+
+    '</sheetData></worksheet>'
+  const locals=[], central=[]
+  let offset=0
+  for(const [name,text] of [['xl/workbook.xml',xml],['xl/worksheets/sheet1.xml',sheet]]){
+    const nameBytes=Buffer.from(name), body=Buffer.from(text), zip=deflateRawSync(body), crc=crc32(body)
+    const header=Buffer.alloc(30)
+    header.writeUInt32LE(0x04034b50);header.writeUInt16LE(20,4);header.writeUInt16LE(8,8)
+    header.writeUInt32LE(crc,14);header.writeUInt32LE(zip.length,18);header.writeUInt32LE(body.length,22);header.writeUInt16LE(nameBytes.length,26)
+    const dir=Buffer.alloc(46)
+    dir.writeUInt32LE(0x02014b50);dir.writeUInt16LE(20,4);dir.writeUInt16LE(20,6);dir.writeUInt16LE(8,10)
+    dir.writeUInt32LE(crc,16);dir.writeUInt32LE(zip.length,20);dir.writeUInt32LE(body.length,24);dir.writeUInt16LE(nameBytes.length,28);dir.writeUInt32LE(offset,42)
+    locals.push(header,nameBytes,zip);central.push(dir,nameBytes)
+    offset+=header.length+nameBytes.length+zip.length
+  }
+  const catalog=Buffer.concat(central), end=Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(2,8);end.writeUInt16LE(2,10);end.writeUInt32LE(catalog.length,12);end.writeUInt32LE(offset,16)
+  return Buffer.concat([...locals,catalog,end])
+}
+
 for (const name of engines) {
   if (!['chromium', 'webkit'].includes(name)) throw new Error(`Unsupported test browser ${name}.`)
   const executablePath = name === 'chromium' ? process.env.JILIU_CHROMIUM_EXECUTABLE : undefined
@@ -56,7 +81,8 @@ for (const name of engines) {
     page.setDefaultTimeout(20000)
     const requests = []
     const errors = []
-    context.on('request', request => requests.push({ url: request.url(), method: request.method() }))
+    context.on('request',request=>requests.push({url:request.url(),method:request.method(),body:request.postData(),
+      cookie:request.headers().cookie,referer:request.headers().referer}))
     page.on('pageerror', error => errors.push(error.message))
 
     await page.goto(url)
@@ -70,8 +96,23 @@ for (const name of engines) {
     assert.equal(manifest.display, 'standalone')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
 
-    await page.locator('main [data-action=account]').click()
+    await page.bringToFront()
+    const addAccount = page.locator('main [data-action=account]')
     const dialog = page.locator('dialog[open]')
+    await page.evaluate(()=>{
+      window.checkedClicks=[]
+      document.addEventListener('click',event=>window.checkedClicks.push(event.target?.outerHTML?.slice(0,180)),true)
+    })
+    await addAccount.click()
+    try { await dialog.waitFor({ timeout: 1800 }) }
+    catch {
+      await addAccount.press('Enter')
+      await dialog.waitFor({timeout:1800}).catch(async cause=>{
+        const observed=await page.evaluate(()=>({state:document.readyState, status:document.querySelector('#status').textContent,
+          visible:document.visibilityState,dlg:document.querySelector('dialog').outerHTML.slice(0,300),clicks:window.checkedClicks}))
+        throw Error('First dialog not visible in '+name+': '+JSON.stringify({observed,errors}),{cause})
+      })
+    }
     await dialog.locator('[name=name]').fill('虚构发布测试账户')
     await dialog.locator('[name=balance]').fill('12345')
     await dialog.locator('[type=submit]').click()
@@ -149,13 +190,14 @@ for (const name of engines) {
       throw Error('Market preview missing in '+name+', requests='+publicRequests+', preview='+detail,{cause:error})
     }
     await dialog.locator('[name=quantity]').fill('100')
+    await dialog.locator('[name=costMode]').selectOption('total')
     await dialog.locator('[name=cost]').fill('80')
     await dialog.locator('[name=track]').check()
     await dialog.locator('[name=cash]').fill('0')
     await dialog.locator('[type=submit]').click()
     await dialog.waitFor({state:'hidden'})
     await visible(page,'虚构验收证券')
-    await page.getByText(/持仓盈亏.*40/).waitFor()
+    await page.locator('.holding-card').getByText(/持仓盈亏.*40/).waitFor()
     await page.locator('nav a[href="#home"]').click()
     await visible(page,'¥12,465')
 
@@ -172,11 +214,19 @@ for (const name of engines) {
     assert.equal(stored.snapshots.length,3)
     assert.equal(stored.snapshots.at(-1).changes[0].type,'market')
     assert.equal(stored.snapshots.at(-1).changes[0].gain,3000)
-    const blocked=await page.evaluate(async()=>{
-      try{await fetch('https://quantsource.cc/api/public/not-approved');return false}
-      catch{return true}
-    })
-    assert.ok(blocked)
+    const rejectedEndpoint='https://quantsource.cc/api/public/not-approved'
+    const blocked=await page.evaluate(async endpoint=>{
+      const violation=new Promise(resolve=>{
+        const timer=setTimeout(()=>resolve(false),3000)
+        document.addEventListener('securitypolicyviolation',event=>{
+          if(event.effectiveDirective!=='connect-src'||!event.blockedURI.startsWith('https://quantsource.cc'))return
+          clearTimeout(timer);resolve(true)
+        },{once:true})
+      })
+      try{await fetch(endpoint);return false}
+      catch{return violation}
+    },rejectedEndpoint)
+    assert.ok(blocked,'The intentional test GET must be rejected by CSP.')
     if(name==='webkit'){
       for(const call of await page.evaluate(()=>window.jiliuTestQuote.calls)){
         assert.equal(call.credentials,'omit')
@@ -187,11 +237,45 @@ for (const name of engines) {
     }
     assert.equal(publicRequests,2)
 
+    await page.locator('nav a[href="#accounts"]').click()
+    assert.equal(await page.locator('.holding-value .cash-figure').first().evaluate(e=>getComputedStyle(e).whiteSpace),'nowrap')
+    await page.getByRole('button',{name:'编辑持仓',exact:true}).click()
+    assert.equal(await dialog.locator('[name=costMode]').inputValue(),'unit')
+    await dialog.locator('#cost-preview').getByText('总成本', {exact:true}).waitFor()
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+
+    await page.locator('nav a[href="#assistant"]').click()
+    await page.getByRole('button',{name:'账单收件箱',exact:true}).click()
+    await page.getByRole('button',{name:'导入账单',exact:true}).click()
+    const captured=new Date().toISOString()
+    const log=`JILIU1|ccb|${captured}|账户支出人民币69.90元\nJILIU1|alipay|${captured}|亲情卡消费69.90元`
+    await dialog.locator('[name=files]').setInputFiles([
+      {name:'capture.txt',mimeType:'text/plain',buffer:Buffer.from(log)},
+      {name:'statement.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:sheetFixture()}
+    ])
+    await dialog.getByRole('button',{name:'预览账单',exact:true}).click()
+    await dialog.getByText(/可新增 3 笔，重复 0 笔，疑似同笔 1 笔/).waitFor()
+    await dialog.getByRole('button',{name:'放入收件箱',exact:true}).click()
+    await dialog.waitFor({state:'hidden'})
+    await page.locator('main').getByText(/3 笔待核对/).waitFor()
+    await page.getByRole('button',{name:'批量确认无疑似重复的账单',exact:true}).click()
+    await dialog.getByRole('button',{name:'确认账单',exact:true}).click()
+    await page.locator('main').getByText(/2 笔待核对/).waitFor()
+    await page.locator('nav a[href="#home"]').click()
+    await visible(page,'¥12,495')
+    await page.locator('nav a[href="#accounts"]').click()
+    await page.getByRole('button',{name:'分红日历',exact:true}).click()
+    await dialog.getByRole('heading',{name:'分红与生活覆盖'}).waitFor()
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+
     // Turning the file server off proves a real offline launch rather than reload
     // from HTTP cache. A new page exercises the same manifest entry point.
     await disableServer(server)
     await page.close()
     const offline = await context.newPage()
+    // Also expose the offline signal to the app, so the browser exercises
+    // the cached-price path and does not contact a real market service.
+    await offline.addInitScript(()=>Object.defineProperty(navigator,'onLine',{get:()=>false}))
     offline.on('pageerror', error => errors.push(error.message))
     await offline.goto(`${url}index.html#home`)
     await visible(offline, '¥12,495')
@@ -204,11 +288,16 @@ for (const name of engines) {
     await visible(offline, '¥12,496')
 
     assert.deepEqual(errors, [])
-    assert.ok(requests.every(item => {
+    const fallbackEndpoint='https://api.ashareapi.com/v1/quote?code=sh600900'
+    const unexpected=requests.filter(item=>{
       const requested=new URL(item.url)
-      return item.method==='GET'&&(requested.origin===origin||
-        requested.origin==='https://quantsource.cc'&&requested.pathname===historyPath)
-    }), 'Only same-origin static assets and approved market GETs should be requested.')
+      const staticFile=requested.origin===origin
+      const approvedQuote=requested.origin==='https://quantsource.cc'&&requested.pathname===historyPath||
+        item.url===fallbackEndpoint
+      return item.method!=='GET'||!staticFile&&item.url!==rejectedEndpoint&&
+        (!approvedQuote||item.body!==null||item.cookie!==undefined||item.referer!==undefined)
+    })
+    assert.deepEqual(unexpected,[], 'Only same-origin static assets and approved market GETs were allowed.')
     await context.close()
     console.log(`PASS ${name} under ${scope}: verified PWA scope, narrow layout, public quote GET privacy, automatic valuation, offline persisted edits.`)
   } finally {

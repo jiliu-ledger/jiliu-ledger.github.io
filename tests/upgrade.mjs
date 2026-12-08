@@ -257,8 +257,10 @@ try {
   assert.equal(installed.length,1)
   assert.ok(installed[0].endsWith(cacheSuffix(currentRelease)))
   const schema=await evaluate(upgraded,`import('./model.mjs').then(model=>model.VERSION)`)
-  if(checkedOutRelease.version==='1.1.0')assert.equal(schema,4,'V1.1.0 must read schema 4.')
-  const migrated={...original,version:schema}
+  if(previousRelease.version==='1.1.0')assert.equal(original.version,4,'V1.1 production stores schema 4.')
+  if(checkedOutRelease.version==='1.2.0')assert.equal(schema,5,'V1.2.0 must read schema 5.')
+  const migrationFields=await evaluate(upgraded,`import('./model.mjs').then(model=>model.empty().activity??null)`)
+  const migrated={...original,version:schema,...(migrationFields===null?{}:{activity:original.activity??migrationFields})}
   assert.deepEqual(await evaluate(upgraded,fromLedger),migrated,'Migration must retain the entire prior ledger.')
   assert.deepEqual(await evaluate(upgraded,rawLedger),original,'Opening the upgrade must not write the migrated schema.')
 
@@ -318,6 +320,12 @@ try {
         quantity:portfolio.parseUnits('20'),cost:64000,
         quote:{kind:'manual',price:portfolio.parseUnits('32.5'),date:at.slice(0,10),at:null,source:'升级测试虚构净值'}},at)
       portfolio.setPortfolioCash(ledger,'upgrade-investment',10000,at)
+      if (ledger.activity) {
+        const bills=await import('./bills.mjs')
+        const row=bills.createManualBill({direction:'out',kind:'expense',date:model.today(),amount:'25.26',merchant:'虚构离线账单'})
+        ledger.activity.bills.push(row)
+        ledger.activity.coverage.push({id:'synthetic-coverage',name:'虚构覆盖目标',target:10000,hit:null})
+      }
       ledger.rev++
       await store.writeStore(db,ledger,expected)
     } finally {db.close()}
@@ -329,6 +337,7 @@ try {
   assert.equal(withPortfolio.holdings[0].value,65000)
   assert.deepEqual(withPortfolio.snapshots,changed.snapshots)
   assert.deepEqual(withPortfolio.settings,changed.settings)
+  if(withPortfolio.activity)assert.equal(withPortfolio.activity.bills.find(b=>b.merchant==='虚构离线账单')?.amount,2526)
 
   served=rollback
   await evaluate(upgraded,online)

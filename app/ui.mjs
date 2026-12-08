@@ -8,6 +8,10 @@ import {startOffline,checkForUpdate,reconsiderUpdate} from './offline.mjs'
 import {formatUnits,parseUnits,tracked,portfolioCashLimit,setPortfolioCash,putPosition,setManualQuote,recordPositionTrade,applyMarketQuotes,positionTradeKinds} from './portfolio.mjs'
 import {lookupSecurities,loadSecurityQuote,derivedSecurity,securityId,securityKinds,securityMarkets,quoteDescription,quoteIsOld} from './quotes.mjs'
 
+import {activityViews} from './activity-ui.mjs'
+import {dividendTotals,referenceIncome,positionCost,impliedUnitCost,spendingProjection,unlockCoverage} from './activity.mjs'
+import {localBillDay} from './bills.mjs'
+
 const $=(selector,root=document)=>root.querySelector(selector)
 const view=$('#view'), dlg=$('#dialog')
 const routes={home:['财富首页','home'],accounts:['资产账户','wallet'],goals:['目标','target'],assistant:['财富助手','spark']}
@@ -40,6 +44,7 @@ let actionsInFlight=0
 let pendingBackupAt=null
 let quoteJob, quoteResults, quoteNotice='', lastQuoteAttempt=0, pendingQuotes=null, quoteTimer
 let searchToken=0
+let holdingsFilter='all', holdingsSort='value'
 const versionText=()=>`积流${appVersion?` V${appVersion}`:''}${updateLabel?` · ${updateLabel}`:''}`
 let historyLimit=20
 let goalToOpen=null
@@ -65,7 +70,11 @@ async function commit(mutate,message,{award=false,renderAfter=true}={}) {
   try {
     const next=structuredClone(state)
     if(await mutate(next)===false)return false
-    const achievements=award?awardGoals(next,time()):[]
+    const now=time()
+    const wasCovered=state.activity.coverage.filter(c=>c.hit).length
+    unlockCoverage(next,now)
+    const coverageWon=next.activity.coverage.filter(c=>c.hit).length>wasCovered
+    const achievements=award?awardGoals(next,now):[]
     next.rev=state.rev+1
     if (!saved) {
       if (!db || readError) throw Error('本地存储当前不可写。请检查浏览器存储设置或先恢复备份。')
@@ -74,6 +83,7 @@ async function commit(mutate,message,{award=false,renderAfter=true}={}) {
     state=next
     if (renderAfter) render()
     if (achievements.length) toast(`已获得成就 · ${achievements.join('、')}`)
+    else if(coverageWon)toast('生活目标已点亮')
     else if (message) toast(message)
     return true
   } finally { busy=false;reconsiderUpdate() }
@@ -132,23 +142,30 @@ function home() {
   const celebration=achievement?`<div class="card achievement-strip"><span class="medal">${icon('trophy')}</span><div><p class="small">最近达成 · ${monthDay(achievement.at)}</p><h3 class="break">${esc(achievement.name)}</h3></div><a href="#goals" class="quiet">成就</a></div>`:''
   const returns=section('投资变化',p.gain!=null||p.unknown?row(p.complete?'累计已核对盈亏':'仅已核对部分',p.gain==null?'待核对':signedMoney(p.gain),`${p.unknown?`${p.unknown} 条待核对 · `:''}已确认净转入 ${signedMoney(p.flows)}`):'<p class="small">记录投资余额后，可查看已核对的本金流动和盈亏。</p>',quiet('余额历史','history'))
   const starter=!has&&!saved?section('快速体验','<p class="small">先用虚构账户体验更新余额、目标和收入分配。</p><div class="space">'+btn('体验演示','demo')+'</div>'):''
+  const dueDividend=state.activity.dividends.some(d=>['announced','review'].includes(d.status)&&d.pay<=today(new Date(Date.now()+7*86400000)))
   const markStatus=state.holdings.some(h=>h.position?.quantity)?`<div class="wrap space">${quiet('刷新行情','quote-refresh')}<span class="small" data-market-status role="status">${esc(quoteNotice)}</span></div>`:''
   const backup=has&&!saved&&(!state.lastBackup||Date.now()-Date.parse(state.lastBackup)>14*86400000)?`<div class="space notice between"><span>给这台设备的账本留一份完整备份。</span>${quiet('打开备份','settings')}</div>`:''
-  return heading('财富首页','')+`<div class="cols home-cols"><div class="stack">${hero}${markStatus}${nextFocus()}${celebration}</div><div class="stack">${allocationCard(t)}${returns}${starter}</div></div><div class="quick-status small" id="offline-status"><span></span><span>${esc(offline)} · 本机数据</span></div>${backup}`
+  return heading('财富首页','')+`<div class="cols home-cols"><div class="stack">${hero}${markStatus}<div class="wrap">${quiet(activity.pending().length?`账单收件箱 · ${activity.pending().length}`:'账单收件箱','open-bills')}${state.holdings.some(h=>h.position)?quiet(dueDividend?'有分红待核对':'分红与生活目标','dividend-panel'):''}</div>${nextFocus()}${celebration}</div><div class="stack">${allocationCard(t)}${returns}${starter}</div></div><div class="quick-status small" id="offline-status"><span></span><span>${esc(offline)} · 本机数据</span></div>${backup}`
 }
 
+const holdingType=h=>h.position?.security.kind??'manual'
+const returnPct=h=>h.position?.cost>0&&h.value!==null?100*(h.value-h.position.cost)/h.position.cost:null
+const rate=x=>x===null?'待补':x.toLocaleString('zh-CN',{maximumFractionDigits:2})+'%'
+const amountPart=(label,value)=>`<div><small>${esc(label)}</small><b>${esc(value)}</b></div>`
+
 function holdingRows() {
-  return state.holdings.map(h=>{
-    const account=state.accounts.find(a=>a.id===h.accountId)
+  const matching=h=>holdingsFilter==='all'||holdingsFilter==='fund'&&['fund','qdii'].includes(holdingType(h))||holdingType(h)===holdingsFilter
+  const ordering=h=>holdingsSort==='return'?returnPct(h):holdingsSort==='dividend'?referenceIncome(state,h)?.annual:h.value
+  return [...state.holdings].filter(matching).sort((a,b)=>(ordering(b)??-Infinity)-(ordering(a)??-Infinity)).map(h=>{
     const position=h.position
-    if(!position)return row(h.name,money(h.value),`${h.category} · ${account?.name??''} · 手工市值`)+`<div class="wrap end">${quiet('编辑持仓','holding',h.id)}${quiet('关联证券代码','security-add',h.id)}</div>`
-    const {security,quantity,cost,realized,dividends,quote}=position
-    const marked=quantity===0?h.value:quote?h.value:null
-    const profit=marked==null?'市值待填':`持仓盈亏 ${signedMoney(marked-cost)}`
-    const realizedText=realized||dividends?` · 已实现及分红 ${signedMoney(realized+dividends)}`:''
-    const refreshState=quoteResults?.get(securityId(security))
-    const note=[quoteDescription(quote),refreshState||(quoteIsOld(quote,security)?'日期较早，沿用最近有效估值':''),!tracked(account)?'此账户仍按手填余额计入净资产':''].filter(Boolean).join(' · ')
-    return row(h.name,quantity===0?'已清仓':money(marked),`${security.code} · ${securityKinds[security.kind]} · ${formatUnits(quantity)}${security.kind==='stock'?' 股':' 份'} · ${profit}${realizedText}`)+`<p class="small break">${esc(note)}</p><div class="wrap end">${quiet('录入价格','quote-manual',h.id)}${quiet('记变动','position-trade',h.id)}</div>`
+    const a=state.accounts.find(a=>a.id===h.accountId)
+    if(!position)return `<article class="holding-card"><div class="holding-top"><div><h3>${esc(h.name)}</h3><small>手工市值 · ${esc(h.category)}</small></div><strong class="cash-figure">${money(h.value)}</strong></div><div class="wrap">${quiet('编辑','holding',h.id)}${quiet('关联证券','security-add',h.id)}</div></article>`
+    const {security,quantity,cost,quote}=position, reference=referenceIncome(state,h)
+    const profit=h.value==null?null:h.value-cost
+    const pending=state.activity.pendingFunds.filter(x=>x.holdingId===h.id&&!x.done)
+    const status=quoteResults?.get(securityId(security))||(quoteIsOld(quote,security)?'日期较早，沿用最近有效估值':'')
+    const note=[quoteDescription(quote),status,!tracked(a)?'账户采用手填总额':''].filter(Boolean).join(' · ')
+    return `<article class="holding-card"><div class="holding-top"><div><h3>${esc(h.name)}</h3><small>${security.code} · ${securityKinds[security.kind]}${quantity?'':' · 已清仓'}</small></div><div class="holding-value"><small>当前市值</small><strong class="cash-figure">${money(h.value)}</strong></div></div><div class="holding-grid">${amountPart('股数／份额',formatUnits(quantity))}${amountPart('单位成本',quantity?'¥'+formatUnits(impliedUnitCost(cost,quantity)):'待补')}${amountPart(security.market==='fund'?'单位净值':'最新价格',quote?.price?'¥'+formatUnits(quote.price):'待补')}${amountPart('持仓盈亏',profit===null?'待补':signedMoney(profit))}${amountPart('持仓收益率',rate(returnPct(h)))}${amountPart('参考股息率',rate(reference?.yieldPct??null))}${amountPart('参考年度分红',money(reference?.annual))}</div><div class="wrap">${quiet('编辑持仓','position-edit',h.id)}${quiet('记变动','position-trade',h.id)}${quiet('分红','dividend-add',h.id)}</div>${pending.map(item=>`<div class="pending-fund">${row('待确认份额',money(item.amount),item.placed)}${quiet('已确认份额','fund-confirm',item.id)}</div>`).join('')}<details><summary>行情与估值详情</summary><p class="small break">${esc(note)}</p><p class="small">${esc(a?.name??'')} · 总成本 ${money(cost)}</p><div class="wrap">${quiet('录入价格','quote-manual',h.id)}${quiet('录入参考分红','dividend-reference',h.id)}${security.kind==='stock'?quiet('查分红公告','dividend-lookup',h.id):''}${security.market==='fund'?quiet('记录待确认基金','fund-pending',h.id):''}</div></details></article>`
   }).join('')
 }
 
@@ -159,9 +176,15 @@ function accounts() {
   }).join('')
   const ex=exposure(state), investments=state.accounts.some(a=>a.kind==='invest')
   const positions=holdingRows()
+  const dividends=dividendTotals(state)
+  const valued=state.holdings.filter(h=>h.position&&h.value!==null)
+  const gain=valued.length?sum(valued.map(h=>h.value-h.position.cost+h.position.realized)):null
+  const marketTotal=state.holdings.some(h=>h.value!==null)?sum(state.holdings.map(h=>h.value??0)):null
+  const portfolioTop=`<div class="metrics cash-metrics"><div><small>投资总市值</small><strong>${money(marketTotal)}</strong></div><div><small>持仓盈亏合计</small><strong>${money(gain)}</strong></div><div><small>累计现金分红</small><strong>${money(dividends.lifetime)}</strong></div></div>`
+  const filters=`<div class="holding-filters">${select('holdingsType','持仓类型',{all:'全部',stock:'A 股',etf:'场内 ETF',fund:'场外基金及 QDII',manual:'手工持仓'},holdingsFilter)}${select('holdingsOrder','排序',{value:'市值',return:'收益率',dividend:'年度参考分红'},holdingsSort)}</div>`
   const records=state.records.slice().reverse().map(r=>row(`${r.date} · ${recordKinds[r.kind]}`,r.amount==null?'':money(r.amount),`${state.accounts.find(a=>a.id===r.accountId)?.name??''}${r.note?' · '+r.note:''}`)).join('')
-  const holdingActions=investments?`<div class="wrap">${btn('添加证券或基金','security-add',{glyph:'plus',cls:''})}${quiet('手工持仓','holding')}${state.holdings.some(h=>h.position?.quantity)?quiet('刷新行情','quote-refresh'):''}</div>`:''
-  return heading('资产账户','按用途分开存放，在这里一起更新',btn('添加账户','account',{glyph:'plus',cls:''}))+`<div class="wrap subbar">${btn('批量更新余额','balances',{glyph:'refresh'})}${state.accounts.length>1?btn('账户间转账','transfer'):''}${btn('余额历史','history',{glyph:'history'})}</div><div class="cols"><div class="stack">${groups||section('你的账户','<div class="empty"><p class="muted">从一张银行卡开始。账户名称可用简称。</p></div>')}</div><div class="stack">${allocationCard(totals(state.accounts))}${section('持仓',holdingActions+`<p class="small" data-market-status role="status">${esc(quoteNotice)}</p>`+(positions||'<p class="small">可按代码或名称添加，也可手工估值。</p>'))}${investments?section('投资记录',`<p class="small">从持仓点「记变动」会同步份额。单独添加的记录用于备查。</p>${records?`<details><summary>查看 ${state.records.length} 条记录</summary>${records}</details>`:''}`,quiet('添加记录','record')):''}${ex.stale.length?notice(`以下账户持仓估值待核对 · ${ex.stale.join('、')}`):''}</div></div>`
+  const holdingActions=investments?`<div class="wrap">${btn('添加证券或基金','security-add',{glyph:'plus',cls:''})}${quiet('手工持仓','holding')}${quiet('分红日历','dividend-panel')}${state.holdings.some(h=>h.position?.quantity)?quiet('刷新行情','quote-refresh'):''}</div>`:''
+  return heading('资产账户','按用途分开存放，在这里一起更新',btn('添加账户','account',{glyph:'plus',cls:''}))+`<div class="wrap subbar">${btn('批量更新余额','balances',{glyph:'refresh'})}${state.accounts.length>1?btn('账户间转账','transfer'):''}${btn('余额历史','history',{glyph:'history'})}</div><div class="cols"><div class="stack">${groups||section('你的账户','<div class="empty"><p class="muted">从一张银行卡开始。账户名称可用简称。</p></div>')}</div><div class="stack">${allocationCard(totals(state.accounts))}${section('持仓',holdingActions+portfolioTop+filters+`<p class="small" data-market-status role="status">${esc(quoteNotice)}</p>`+(positions||'<p class="small">可按代码或名称添加，也可手工估值。</p>'))}${investments?section('投资记录',`<p class="small">从持仓点「记变动」会同步份额。单独添加的记录用于备查。</p>${records?`<details><summary>查看 ${state.records.length} 条记录</summary>${records}</details>`:''}`,quiet('添加记录','record')):''}${ex.stale.length?notice(`以下账户持仓估值待核对 · ${ex.stale.join('、')}`):''}</div></div>`
 }
 
 function goalCard(g,compact=false) {
@@ -218,14 +241,15 @@ function savedAdvice(kind) {
 }
 
 function assistant() {
-  const tabs=[['income','收入分配'],['risk','配置与风险'],['gpt','GPT 协作']]
+  const tabs=[['income','收入分配'],['bills','账单收件箱'],['risk','配置与风险'],['gpt','GPT 协作']]
   let content
-  if (tab==='risk') content=analysis()
+  if(tab==='bills')content=activity.billsPage()
+  else if (tab==='risk') content=analysis()
   else if (tab==='gpt') content=`<div class="cols even">${section('生成分析材料','<p class="muted">一键整理账本。预览后复制到 ChatGPT Go，或交给你选择的工具。</p><div class="space">'+btn('生成分析材料','brief',{cls:'',glyph:'spark'})+'</div>')}<div class="stack">${section('财富计划',savedAdvice('plan')||'<p class="small">记录已确认的计划，可加一个复盘日期。</p>',quiet('保存计划','note-plan'))}${section('分析结论',savedAdvice('analysis')||'<p class="small">把值得保留的分析粘贴回来，方便之后查阅。</p>',quiet('保存建议','note'))}</div></div>`
   else {
     const s=state.settings, t=totals(state.accounts)
     const plans=confirmedPlans()
-    content=`<div class="cols even"><div class="stack">${section('分配这笔收入','<p class="muted">录入工资、奖金或其他收入，根据现有资金和支出缺口生成金额。确认后保存计划。</p><div class="space">'+btn('输入本次收入','income',{cls:'',glyph:'plus'})+'</div>')}${section('已确认方案',plans||'<p class="small">保存的方案会显示在这里。</p>')}</div>${section('分配依据',row('日常现金',state.accounts.length?money(t.daily):'待录入')+row('每月必要生活费',money(s.monthly))+row('近期用款',money(s.due))+row('应急储备目标',`${s.emergencyMonths} 个月`)+row('风险偏好',risks[s.risk]),quiet('编辑参数','profile'))}</div>`
+    content=`<div class="cols even"><div class="stack">${section('分配这笔收入','<p class="muted">录入工资、奖金或其他收入，根据现有资金和支出缺口生成金额。确认后保存计划。</p><div class="space">'+btn('输入本次收入','income',{cls:'',glyph:'plus'})+'</div>')}${section('已确认方案',plans||'<p class="small">保存的方案会显示在这里。</p>')}</div>${section('分配依据',row('日常现金',state.accounts.length?money(t.daily):'待录入')+row('每月必要生活费',money(spendingProjection(state)?.estimate??s.monthly),spendingProjection(state)?'来自已完整核对的三个月账单':'财务参数中的手工值')+row('近期用款',money(s.due))+row('应急储备目标',`${s.emergencyMonths} 个月`)+row('风险偏好',risks[s.risk]),quiet('编辑参数','profile'))}</div>`
   }
   return heading('财富助手','本地规则、财务参数与 GPT 协作')+`<div class="subbar" role="group" aria-label="财富助手功能">${tabs.map(([key,label])=>`<button type="button" class="button secondary" aria-pressed="${tab===key}" data-action="assistant-tab" data-id="${key}">${label}</button>`).join('')}</div>`+content
 }
@@ -285,7 +309,7 @@ const finished=()=>close()
 
 function accountForm(id) {
   const a=state.accounts.find(a=>a.id===id)
-  const selected=a?.kind??'daily'
+  const selected=a?.kind??(id==='new-invest'?'invest':'daily')
   const basic=`${input('name','账户名称',a?.name,{max:80,required:true,hint:'例如工资卡、证券账户、车贷'})}${a?`<p class="small">${kinds[a.kind]} · 当前余额 ${money(a.balance)}</p>`:grid(select('kind','资金用途',kinds,selected),amount('balance','当前余额（元）',null,{required:true}))}`
   const debt=`<div id="debt-fields" ${selected==='debt'?'':'hidden'}>${grid(input('apr','借款年化成本（%）',a?.apr??'',{decimal:true,max:7}),amount('minimum','最低月还款（元）',a?.minimum))}<small>可留空待补；明确为零时填写 0。</small></div>`
   const series=select('instrument','账户种类（选填）',instruments,a?.instrument??'other')
@@ -474,7 +498,9 @@ function incomeForm(previous) {
     const kind=f.kind==='salary'?'salary':f.kind==='other'?'other':'bonus'
     const income={kind,date:f.date,amount,included:includedAmount>0,includedAmount,components,reference:f.reference.trim()}
     if (duplicateReceipt(state.plans,income)) throw Error('找到了同一笔收入的已确认方案。请在已确认方案里核对收款标识。')
-    const options=allocationOptions(state,income)
+    const estimate=spendingProjection(state)
+    const planningState=estimate?{...state,settings:{...state.settings,monthly:estimate.estimate}}:state
+    const options=allocationOptions(planningState,income)
     draft={income,options,selected:options[0].id,revision:state.rev}
     proposal()
   },'生成分配方案')
@@ -590,7 +616,7 @@ function portfolioSetup(id) {
 
 let searchSelections=[]
 function securitySearch(legacyId, initial='') {
-  if(!state.accounts.some(invested)){toast('先添加一个长期投资账户');return}
+  if(!state.accounts.some(invested)){accountForm('new-invest');return}
   const token=++searchToken
   searchSelections=[]
   modal('添加证券或基金',`${input('query','证券代码或基金名称',initial,{max:80,required:true})}<p class="small">按公开证券资料搜索。自动估值时仅查询证券代码，份额、成本和交易留在本机。</p><div id="security-results" class="stack" aria-live="polite"></div><div>${quiet('直接输入代码','security-code',legacyId)}</div>`,async f=>{
@@ -599,7 +625,12 @@ function securitySearch(legacyId, initial='') {
     function showResults(found){
       if(token!==searchToken||!dlg.open||result!==$('#security-results',dlg))return
       searchSelections=found.items
-      result.innerHTML=found.items.map(({name,security},i)=>`<div class="row"><div><strong>${esc(name)}</strong><p class="small">${esc(security.code)} · ${esc(securityMarkets[security.market])} · ${esc(securityKinds[security.kind])}</p></div>${quiet('选用','security-result',`${i}/${legacyId??''}`)}</div>`).join('')+`<p class="small">${esc(found.note||(found.items.length?'':'没有匹配结果。可按代码和类别手工添加。'))}</p>`
+      const matched=found.items.map(({name,security},i)=>`<div class="row"><div><strong>${esc(name)}</strong><p class="small">${esc(security.code)} · ${esc(securityMarkets[security.market])} · ${esc(securityKinds[security.kind])}</p></div>${quiet('选用','security-result',`${i}/${legacyId??''}`)}</div>`)
+      const groups=[['stock','A 股'],['etf','场内 ETF'],['fund','场外公募'],['qdii','QDII']]
+      result.innerHTML=groups.map(([kind,label])=>{
+        const list=matched.filter((_,i)=>found.items[i].security.kind===kind)
+        return list.length?`<h3>${label}</h3>${list.join('')}`:''
+      }).join('')+`<p class="small">${esc(found.note||(found.items.length?'':'没有匹配结果。可按代码和类别手工添加。'))}</p>`
     }
     const found=await lookupSecurities(f.query,{onProgress:showResults})
     showResults(found)
@@ -623,21 +654,30 @@ function securityCodeForm(legacyId) {
   type.onchange=()=>{$('[name=market]',dlg).parentElement.hidden=['fund','qdii'].includes(type.value)}
 }
 
-function positionForm(entry,legacyId) {
+function positionForm(entry,legacyId,editing=null) {
   ++searchToken
   const {security,name}=entry
-  const legacy=state.holdings.find(h=>h.id===legacyId&&!h.position)
+  const legacy=editing??state.holdings.find(h=>h.id===legacyId&&!h.position)
+  const startQuantity=editing?.position.quantity??null
+  const startUnit=editing?impliedUnitCost(editing.position.cost,startQuantity):null
   const options=optionAccounts(a=>invested(a)&&(!legacy||a.id===legacy.accountId))
-  let quote=entry.quote??null
-  const confirmation=security.market==='fund'?'<label class="check"><input type="checkbox" name="cny" required>我持有的是人民币份额</label>':''
-  modal('录入持仓',`${row(name,security.code,`${securityMarkets[security.market]} · ${securityKinds[security.kind]}`)}${select('account','投资账户',options,legacy?.accountId)}${grid(input('quantity',security.kind==='stock'?'目前持有股数':'目前持有份额','',{decimal:true,required:true,max:24}),amount('cost','目前持仓总成本（元）',null,{required:true}))}<p id="quote-preview" class="small" role="status">${esc(quote?quoteDescription(quote):'正在尝试获取最近有效估值…')}</p><details><summary>手工输入初始价格</summary>${input('price',security.market==='fund'?'手工单位净值（元）':'手工每单位价格（元）','',{decimal:true,max:24})}${input('quoteDate','手工价格日期',today(),{type:'date'})}</details>${confirmation}<div id="switch-account"><label class="check"><input type="checkbox" name="track">用持仓计算这个账户的总额</label><div id="tracked-cash" hidden>${amount('cash','实际未投资现金（元）',null)}<p class="small">确认已录入此账户的持仓。保存后账户总额采用已录持仓市值和实际现金。</p></div><p class="small">保持原方式时，持仓估值只用于分析，净资产沿用手填账户总额。</p></div>`,async f=>{
+  let quote=entry.quote??editing?.position.quote??null
+  const confirmation=security.market==='fund'&&!editing?'<label class="check"><input type="checkbox" name="cny" required>我持有的是人民币份额</label>':''
+  modal(editing?'编辑持仓':'录入持仓',`${row(name,security.code,`${securityMarkets[security.market]} · ${securityKinds[security.kind]}`)}${select('account','投资账户',options,legacy?.accountId)}${editing||entry.unverified?input('positionName','证券名称',name,{max:80,required:true}):''}${input('quantity',security.kind==='stock'?'目前持有股数':'目前持有份额',formatUnits(startQuantity),{decimal:true,required:true,max:24})}${grid(select('costMode','按单位还是总额录入',{unit:'每股／每份成本',total:'总成本'},'unit'),input('cost','单位成本（元）',formatUnits(startUnit),{decimal:true,required:true,max:24}))}<div id="cost-preview" class="inset" role="status">填写份额后预览成本和盈亏。</div><label class="check" id="cost-review" hidden><input type="checkbox" name="confirmCost">我核对过成本口径</label><p id="quote-preview" class="small" role="status">${esc(quote?quoteDescription(quote):'正在尝试获取最近有效估值…')}</p><details><summary>手工输入初始价格</summary>${input('price',security.market==='fund'?'手工单位净值（元）':'手工每单位价格（元）','',{decimal:true,max:24})}${input('quoteDate','手工价格日期',today(),{type:'date'})}</details>${confirmation}<div id="switch-account"><label class="check"><input type="checkbox" name="track">用持仓计算这个账户的总额</label><div id="tracked-cash" hidden>${amount('cash','实际未投资现金（元）',null)}<p class="small">确认已录入此账户的持仓。保存后账户总额采用已录持仓市值和实际现金。</p></div><p class="small">保持原方式时，持仓估值只用于分析，净资产沿用手填账户总额。</p></div>`,async f=>{
     const at=time()
+    const units=parseUnits(f.quantity,{positive:!editing})
+    const rawCost=f.costMode==='unit'?parseUnits(f.cost):cents(f.cost)
     const manual=parseUnits(f.price,{positive:true,optional:true})
     if(manual===null&&!quote&&(f.track||tracked(state.accounts.find(a=>a.id===f.account))))throw Error('暂无可用报价，请展开手工价格，先填写初始估值。')
     const first=manual===null?quote:{kind:'manual',price:manual,date:f.quoteDate,at:null,source:'本机手工录入'}
+    const calculated=positionCost(f.costMode,rawCost,units,first?.price)
+    const retained=editing&&f.costMode==='unit'&&units===startQuantity&&rawCost===startUnit
+    const cost=retained?editing.position.cost:calculated.cost
+    if(calculated.suspicious&&!f.confirmCost)throw Error('成本与当前市值差异较大，请核对单位与总额。')
     await commit(next=>{
       const before=structuredClone(next.accounts)
-      putPosition(next,{id:legacy?.id??uid(),accountId:f.account,name,category:legacy?.category??securityKinds[security.kind],security,quantity:parseUnits(f.quantity,{positive:true}),cost:cents(f.cost),quote:first},at)
+      const savedQuote=first?.kind==='adjusted'?next.holdings.find(h=>h.id===editing?.id)?.position.quote:first
+      putPosition(next,{id:legacy?.id??uid(),accountId:f.account,name:f.positionName===undefined?name:named(f.positionName,'证券名称'),category:legacy?.category??securityKinds[security.kind],security,quantity:units,cost,quote:savedQuote},at)
       if(f.track&&!tracked(next.accounts.find(a=>a.id===f.account)))setPortfolioCash(next,f.account,cents(f.cash),at)
       if(next.accounts.some((a,i)=>a.balance!==before[i].balance))snapshot(next,before,{},at)
     },'持仓已保存',{award:true})
@@ -651,6 +691,29 @@ function positionForm(entry,legacyId) {
     $('#tracked-cash',form).hidden=!form.elements.track.checked
     form.elements.cash.required=form.elements.track.checked
   }
+  const unitField=form.elements.cost, mode=form.elements.costMode
+  function previewCost(){
+    const box=$('#cost-preview',form), review=$('#cost-review',form)
+    review.hidden=true
+    try{
+      const units=parseUnits(form.elements.quantity.value)
+      const raw=mode.value==='unit'?parseUnits(unitField.value):cents(unitField.value)
+      const manual=parseUnits(form.elements.price.value,{positive:true,optional:true})
+      const values=positionCost(mode.value,raw,units,manual??quote?.price)
+      box.innerHTML=row('总成本',money(values.cost))+row('预览市值',money(values.market))+row('浮动盈亏',values.profit===null?'待补':signedMoney(values.profit))
+      if(values.suspicious){review.hidden=false;box.insertAdjacentHTML('beforeend','<p class="small">成本与市值差异较大，请核对是单位成本还是总成本。</p>')}
+    }catch{box.textContent='填写有效的份额、成本与报价后预览。'}
+  }
+  mode.onchange=()=>{
+    unitField.parentElement.firstChild.nodeValue=mode.value==='unit'?'单位成本（元）':'总成本（元）'
+    unitField.value=mode.value==='unit'?formatUnits(startUnit):editing?String(editing.position.cost/100):''
+    form.elements.confirmCost.checked=false
+    previewCost()
+  }
+  for(const field of [unitField,form.elements.quantity,form.elements.price])field.oninput=()=>{
+    form.elements.confirmCost.checked=false;previewCost()
+  }
+  previewCost()
   choose.onchange=accountChanged
   form.elements.track.onchange=accountChanged
   accountChanged()
@@ -658,6 +721,7 @@ function positionForm(entry,legacyId) {
     if(!dlg.open||$('form',dlg)!==form)return
     quote=result?.quote??null
     preview.textContent=quote?quoteDescription(quote):'暂无可用报价。可手工输入初始价格，稍后再刷新。'
+    previewCost()
   },()=>{
     if(dlg.open&&$('form',dlg)===form)preview.textContent='行情暂不可用，可手工输入初始价格。'
   })
@@ -675,6 +739,43 @@ function manualQuoteForm(id) {
       if(next.accounts.some((a,i)=>a.balance!==before[i].balance))snapshot(next,before,{},at)
     },'手工估值已保存',{award:true})
     finished()
+  })
+}
+
+function fundPending(id){
+  const h=state.holdings.find(h=>h.id===id&&h.position?.security.market==='fund')
+  if(!h)return
+  const bills=state.activity.bills.filter(b=>b.kind==='investment'&&b.direction==='out'&&b.status!=='ignored'&&!state.activity.pendingFunds.some(p=>p.linkedBill===b.id))
+  modal('记录待确认基金',`${row(h.name,'确认后再计入份额')}${select('kind','申购方式',{buy:'买入',sip:'定投'},'sip')}${grid(amount('amount','实际申购金额（元）',null,{required:true}),input('placed','扣款日期',today(),{type:'date',required:true}))}${select('bill','关联投资账单（选填）',Object.fromEntries([['','暂不关联'],...bills.slice(-25).map(b=>[b.id,localBillDay(b.at)+' · '+money(b.amount)])]),'')}<p class="small">先记待确认事项。份额和账户余额在实际确认时核对。</p>`,async f=>{
+    const value=cents(f.amount)
+    if(!value||f.placed>today())throw Error('请核对扣款日期与金额。')
+    await commit(next=>{
+      if(f.bill){
+        const bill=next.activity.bills.find(b=>b.id===f.bill)
+        if(bill?.amount!==value||bill.direction!=='out'||bill.kind!=='investment'||next.activity.pendingFunds.some(p=>p.linkedBill===f.bill))throw Error('投资账单金额不符或已关联。')
+      }
+      next.activity.pendingFunds.push({id:uid(),holdingId:id,amount:value,kind:f.kind,placed:f.placed,done:null,linkedBill:f.bill||null})
+    },'已记录待确认基金')
+    close()
+  })
+}
+
+function confirmPendingFund(id){
+  const p=state.activity.pendingFunds.find(p=>p.id===id&&!p.done)
+  const h=state.holdings.find(h=>h.id===p?.holdingId)
+  if(!h)return
+  modal('确认基金份额',`${row(h.name,money(p.amount),'已记录实际申购金额')}${grid(input('date','实际确认日',today(),{type:'date',required:true}),input('units','实际到账份额','',{decimal:true,required:true,max:24}))}<label class="check"><input type="checkbox" name="included" checked>扣款已反映在账户现金或其他账户余额中</label>`,async f=>{
+    const at=time()
+    if(f.date<p.placed)throw Error('确认日须在扣款日或之后。')
+    await commit(next=>{
+      const item=next.activity.pendingFunds.find(p=>p.id===id&&!p.done)
+      if(!item)throw Error('这笔申购已经确认。')
+      const before=structuredClone(next.accounts)
+      recordPositionTrade(next,{id:uid(),holdingId:item.holdingId,date:f.date,kind:item.kind,quantity:parseUnits(f.units,{positive:true}),amount:item.amount,note:'确认基金申购实际到账份额',updateCash:!f.included},at)
+      item.done=f.date
+      if(next.accounts.some((a,i)=>a.balance!==before[i].balance))snapshot(next,before,f.included?{}:{[h.accountId]:{type:'market'}},at)
+    },'已录入实际确认份额',{award:true})
+    close()
   })
 }
 
@@ -777,7 +878,10 @@ function recordForm() {
 }
 
 function brief(options={}) {
-  const text=makeBrief(state,options.question,options.aliases??true,!!options.detailed)
+  const estimate=spendingProjection(state)
+  const text=makeBrief(state,options.question,options.aliases??true,!!options.detailed)+'\n\n生活支出｜'+
+    (estimate?`三个月完整账单显示，必要生活费约 ${money(estimate.estimate)} 元／月，月消费约 ${money(estimate.range[0])} 至 ${money(estimate.range[1])}。可用于应急储备和后续目标测算。`:'完整覆盖的已分类月份不足，沿用手工开支参数，不据此预测。')+
+    ' 本年已确认税后现金分红 '+money(dividendTotals(state).year)+'。'
   modal('预览与复制',`${area('brief','可编辑后复制',text,Math.max(1000000,text.length),'brief')}<p class="small tiny-gap">复制前请检查金额、日期和自由填写的文字。</p><div class="wrap space">${btn('复制分析材料','copy-brief',{cls:''})}${quiet('调整问题或范围','brief-options')}</div>`)
 }
 
@@ -868,7 +972,13 @@ async function restoreFile(file) {
   },'确认覆盖并恢复')
 }
 
+const activity=activityViews({current:()=>state,modal,close,commit,render,esc,row,section,btn,quiet,amount,input,select,area,grid,heading,notice,toast})
+
 const actions={
+  ...activity.actions,
+  'open-bills':()=>{tab='bills';if(page==='assistant')render();else location.hash='assistant'},
+  'position-edit':id=>{const h=state.holdings.find(h=>h.id===id&&h.position);if(h)positionForm({security:h.position.security,name:h.name},id,h)},
+  'fund-pending':fundPending,'fund-confirm':confirmPendingFund,
   close, settings, account:accountForm, balances:()=>balances(), 'balance-one':balances, transfer,
   history:()=>{historyLimit=20;history()}, 'history-more':()=>{historyLimit+=20;history()}, reconcile,
   goal:goalForm, preset:id=>goalForm('',Number(id)*100),
@@ -903,6 +1013,12 @@ document.addEventListener('click',async event=>{
 })
 view.addEventListener('change',async event=>{
   const el=event.target
+  if(el.name==='holdingsType'||el.name==='holdingsOrder'){
+    if(el.name==='holdingsType')holdingsFilter=el.value
+    else holdingsSort=el.value
+    render();view.querySelector(`[name="${el.name}"]`)?.focus()
+    return
+  }
   if(!el.dataset.task)return
   const selected=el.checked
   try {

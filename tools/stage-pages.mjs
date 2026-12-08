@@ -6,9 +6,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // A hosting release contains only these reviewed application files. A new file
 // requires an explicit code review here and a matching offline-shell update.
 export const publicFiles = Object.freeze([
-  'demo.mjs', 'focus.mjs', 'icon-192.png', 'icon-512.png', 'index.html',
-  'ledger.mjs', 'manifest.webmanifest', 'market.mjs', 'model.mjs', 'nav.mjs', 'offline.mjs',
-  'planning.mjs', 'portfolio.mjs', 'quotes.mjs', 'shell-release.js', 'store.mjs', 'style.css', 'sw.js', 'ui.mjs'
+  'activity-ui.mjs', 'activity.mjs', 'bills.mjs', 'demo.mjs', 'focus.mjs',
+  'icon-192.png', 'icon-512.png', 'index.html', 'ledger.mjs', 'manifest.webmanifest',
+  'market.mjs', 'model.mjs', 'nav.mjs', 'offline.mjs', 'planning.mjs',
+  'portfolio.mjs', 'quotes.mjs', 'shell-release.js', 'store.mjs', 'style.css',
+  'sw.js', 'ui.mjs', 'xlsx-bills.mjs'
 ])
 
 const shellFiles = publicFiles.filter(name => !['sw.js', 'shell-release.js'].includes(name))

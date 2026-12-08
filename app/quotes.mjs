@@ -14,21 +14,29 @@ export function derivedSecurity(code,kind,market) {
 }
 
 export async function lookupSecurities(query, {onProgress}={}) {
-  if(globalThis.navigator?.onLine===false)return {items:[],note:'离线时可按代码添加，并手工录入价格。'}
+  const offline=globalThis.navigator?.onLine===false
   const key=String(query??'').normalize('NFKC').trim()
   if(key.length<2)return {items:[],note:'请输入完整代码或至少两个字。'}
-  const providers=/^(?:[A-Za-z]{2}\d{6}|\d{6}\.[A-Za-z]{2})$/.test(key)?[searchPublicMarket]:[searchPublicMarket,searchPublicFunds]
+  const listed=/^(?:[A-Za-z]{2}\d{6}|\d{6}\.[A-Za-z]{2})$/.test(key)
+  const providers=offline||listed?[searchPublicMarket]:[searchPublicMarket,searchPublicFunds]
   const items=new Map()
   let failed=0
+  const list=()=>[...items.values()].sort((a,b)=>
+    Number(b.security.code===key)-Number(a.security.code===key)||
+    Number(a.unverified??false)-Number(b.unverified??false)||
+    Number(a.security.market==='fund')-Number(b.security.market==='fund')).slice(0,24)
   await Promise.all(providers.map(async search=>{
     try {
-      for(const item of await search(key)){
-        if(validSecurity(item?.security)&&typeof item.name==='string'&&item.name.trim())items.set(securityId(item.security),item)
+      const options=offline?{fetcher:async()=>{throw Error('离线')}}:undefined
+      for(const item of await search(key,options)){
+        if(!validSecurity(item?.security)||typeof item.name!=='string'||!item.name.trim())continue
+        const id=securityId(item.security), old=items.get(id)
+        if(!old||old.unverified||!item.unverified&&!old.quote)items.set(id,item)
       }
     } catch {failed++}
-    if(items.size)onProgress?.({items:[...items.values()].slice(0,16),note:'其他公开目录可能仍在加载。'})
+    if(items.size)onProgress?.({items:list(),note:'继续查询其他目录…'})
   }))
-  return {items:[...items.values()].slice(0,16),note:failed?'部分目录未返回，可按六位代码添加。':''}
+  return {items:list(),note:offline?'离线，请按需要手工录入报价。':failed?'部分目录暂时不可用，可直接输入代码。':''}
 }
 
 export function loadSecurityQuote(security) {
@@ -45,7 +53,7 @@ export function quoteIsOld(quote, security, now=new Date()) {
 
 export function quoteDescription(quote) {
   if(!quote)return '待补价格，暂无有效行情'
-  const type={price:'最近未复权收盘价',nav:'披露单位净值',manual:'手工估值',adjusted:'保留估算值'}[quote.kind]
+  const type={price:quote.source.includes('行情快照')?'市场行情快照':'最近未复权收盘价',nav:'披露单位净值',manual:'手工估值',adjusted:'保留估算值'}[quote.kind]
   const amount=quote.price==null?'':' ¥'+formatUnits(quote.price)
   const timing=quote.at?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(quote.at))+' 北京时间':''
   return [type+amount,quote.date,timing,quote.source].filter(Boolean).join(' · ')

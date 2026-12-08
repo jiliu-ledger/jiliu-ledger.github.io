@@ -36,7 +36,9 @@ test('0.1.0 数据迁移保留余额、历史原名、未知归因、计划和�
   const state=decode(encode(old,at))
   assert.equal(state.version,VERSION)
   assert.deepEqual(old,original)
-  assert.deepEqual({...state,version:2},original)
+  const {activity,...migrated}=state
+  assert.deepEqual(activity,empty().activity)
+  assert.deepEqual({...migrated,version:2},original)
   assert.deepEqual(decode(encode(state,at)),state)
 })
 
@@ -153,7 +155,7 @@ test('Edge IndexedDB 实测原位迁移、跨窗口写入冲突、未来账本�
   const profileRoot=path.resolve(process.env.JILIU_DATA_BROWSER_DIR)
   await mkdir(profileRoot,{recursive:true})
   const profile=await mkdtemp(path.join(profileRoot,'edge-data-'))
-  const modules=new Map(await Promise.all(['model.mjs','store.mjs','ledger.mjs','portfolio.mjs'].map(async name=>[
+  const modules=new Map(await Promise.all(['model.mjs','store.mjs','ledger.mjs','portfolio.mjs','activity.mjs','bills.mjs'].map(async name=>[
     `/${name}`,await readFile(new URL(`../app/${name}`,import.meta.url))
   ])))
   const server=createServer((req,res)=>{
@@ -228,7 +230,7 @@ test('Edge IndexedDB 实测原位迁移、跨窗口写入冲突、未来账本�
     assert.equal(results.filter(x=>x==='saved').length,1)
     assert.equal(results.filter(x=>x.includes('其他窗口')).length,1)
     const winner=await evaluate(left,raw)
-    const retained={...baseline,rev:20,version:VERSION,settings:{...baseline.settings,strategy:results[0]==='saved'?'窗口一':'窗口二'}}
+    const retained={...baseline,rev:20,version:VERSION,activity:empty().activity,settings:{...baseline.settings,strategy:results[0]==='saved'?'窗口一':'窗口二'}}
     assert.deepEqual(winner,retained)
     const future={...winner,version:VERSION+1,rev:21,futureField:'仅新版读取的虚构内容'}
     await evaluate(left,`(${put})(${JSON.stringify(future)})`)
