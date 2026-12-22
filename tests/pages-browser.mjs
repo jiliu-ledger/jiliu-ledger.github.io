@@ -249,7 +249,7 @@ for (const name of engines) {
       'Holding value must remain readable without horizontal clipping on a 320px screen.')
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
     await page.setViewportSize({width:390,height:844})
-    await page.getByRole('button',{name:'编辑持仓',exact:true}).click()
+    await page.locator('.holding-card').first().getByRole('button',{name:'编辑',exact:true}).click()
     assert.equal(await dialog.locator('[name=costMode]').inputValue(),'unit')
     await dialog.locator('#cost-preview').getByText('总成本', {exact:true}).waitFor()
     await dialog.getByRole('button',{name:'关闭',exact:true}).click()
