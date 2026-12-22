@@ -237,8 +237,18 @@ for (const name of engines) {
     }
     assert.equal(publicRequests,2)
 
+    await page.setViewportSize({width:320,height:844})
     await page.locator('nav a[href="#accounts"]').click()
-    assert.equal(await page.locator('.holding-value .cash-figure').first().evaluate(e=>getComputedStyle(e).whiteSpace),'nowrap')
+    const amountLayout=await page.locator('.holding-value .cash-figure').first().evaluate(e=>({
+      whiteSpace:getComputedStyle(e).whiteSpace,
+      scrollWidth:e.scrollWidth,
+      clientWidth:e.clientWidth
+    }))
+    assert.equal(amountLayout.whiteSpace,'normal')
+    assert.ok(amountLayout.scrollWidth<=amountLayout.clientWidth+1,
+      'Holding value must remain readable without horizontal clipping on a 320px screen.')
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+    await page.setViewportSize({width:390,height:844})
     await page.getByRole('button',{name:'编辑持仓',exact:true}).click()
     assert.equal(await dialog.locator('[name=costMode]').inputValue(),'unit')
     await dialog.locator('#cost-preview').getByText('总成本', {exact:true}).waitFor()
