@@ -146,8 +146,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
       f=>write(next=>{next.activity.completeMonths=[...next.activity.completeMonths.filter(m=>!months.includes(m)),...months.filter(m=>f['month_'+m])]},'月份覆盖已保存'))
   }
   function shortcutGuide(){
-    const pattern=shortcutPattern
-    modal('iPhone 通知采集',`<p>用已有的通知自动化，把匹配出的字段追加到「我的 iPhone」上的独立文本文件。每个来源单独留一个文件，积流支持一次选择多个。</p><ol><li>移除测试用的显示操作，加入「匹配文本」。文本选通知正文，复制下面的规则。用建行已验证的触发条件先试。</li><li>加入「文本」，填模板。把日期及匹配结果替换为快捷指令变量，再加「追加到文件」，固定本机保存位置。</li><li>用下一笔正常消费验证锁屏写入，之后在积流打开「导入账单」选择文件。</li></ol>${area('capture-rule','匹配文本规则',pattern,2000)}${area('capture-layout','建行模板','JILIU1|ccb|〔当前日期 ISO 8601〕|〔匹配结果〕',2000)}<div class="wrap">${quiet('复制匹配规则','bill-copy','capture-rule')}${quiet('复制建行模板','bill-copy','capture-layout')}</div><details><summary>其他来源代号与注意事项</summary><p class="small">农行 abc，微信 wechat，支付宝 alipay，银行短信 sms，Apple Pay wallet。各通知触发条件按真实标题或正文设置。银行卡短信避免选验证码类正文。</p><p class="small">自动化只追加本机文件，积流内批量导入。需要首次实机核对锁屏权限。Apple Pay 以钱包交易触发器实际提供字段为准。</p></details>`)
+    modal('iPhone 通知采集',`<p>建行和微信继续使用各自独立的通知自动化。两者都只把筛选后的交易文字追加到「我的 iPhone」上的文件；打开积流后再批量导入。</p><ol class="shortcut-steps"><li><b>保留两条来源触发器。</b>建行选择「动账提醒」，来源设 ccb。微信选择微信 App 的交易提醒，来源设 wechat。匹配正文后排除验证码、余额和账号信息。</li><li><b>每条单独添加「当前日期」与「格式化日期」</b>，输出用 ISO 8601。把下方同来源模板里的日期和匹配结果占位处换成快捷指令变量。</li><li><b>每条单独追加到本机文件。</b>「追加到文件」分别选「我的 iPhone/积流账单/建行.txt」和「我的 iPhone/积流账单/微信.txt」，关闭「询问存储位置」。模板末尾留一个换行。文件都可在积流一次选择导入。</li></ol>${area('capture-rule','匹配文本规则',shortcutPattern,2000)}<div class="wrap">${quiet('复制匹配规则','bill-copy','capture-rule')}</div><div class="shortcut-template"><h3>建设银行模板</h3>${area('capture-layout-ccb','来源 ccb','JILIU1|ccb|〔格式化后的当前日期〕|〔建行匹配结果〕',500)}<div class="wrap">${quiet('复制建行模板','bill-copy','capture-layout-ccb')}</div></div><div class="shortcut-template"><h3>微信模板</h3>${area('capture-layout-wechat','来源 wechat','JILIU1|wechat|〔格式化后的当前日期〕|〔微信匹配结果〕',500)}<div class="wrap">${quiet('复制微信模板','bill-copy','capture-layout-wechat')}</div></div><p class="small">每条记录只保留时间、金额、方向、来源及可识别商户。疑似重复项会在导入后并列待核对。锁屏静默追加与微信真实触发仍需在 iPhone 首次验证。</p>`)
   }
 
   const holdings=()=>Object.fromEntries(s().holdings.filter(h=>h.position).map(h=>[h.id,h.name+' '+h.position.security.code]))
@@ -240,7 +239,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
     'bill-import':importBills,'bill-add':()=>billForm(),'bill-edit':billForm,'bill-ignore':ignoreBill,'bill-batch':confirmBatch,
     'bill-category':categoryForm,'bill-coverage':monthForm,'bill-shortcut':shortcutGuide,'bill-more':()=>{billLimit+=20;render()},
     'bill-copy':async field=>{
-      const textarea=document.querySelector(`dialog[open] textarea[name="${field}"]`)
+      const textarea=document.querySelector(`dialog[open] textarea[name="${CSS.escape(field)}"]`)
       if(!textarea)return
       try {await navigator.clipboard.writeText(textarea.value);toast('已复制')}
       catch {textarea.focus();textarea.select();toast('文本已选中，请点复制')}

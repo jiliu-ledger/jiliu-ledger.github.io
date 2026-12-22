@@ -1,4 +1,4 @@
-# 积流 V1.2 · 私人财富管理与目标助手
+# 积流 V1.2.1 · 私人财富管理与目标助手
 
 用户入口见 [开始使用.md](开始使用.md)。维护约束见 [AGENTS.md](AGENTS.md)。[版本记录](CHANGELOG.md) 与 [最终验收](TEST-RESULTS.md) 随包保存。
 
@@ -38,8 +38,8 @@ node tests/browser.mjs '<端到端测试临时目录>'
 node tests/upgrade.mjs '<升级测试临时目录>' '<上一正式版的 app 目录>'
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools/Build-Launcher.ps1
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File tests/phone-certificate.ps1 -Directory '<TLS 测试临时目录>'
-node tools/build-shell.mjs 1.2.0
-node tools/build-shell.mjs 1.2.0 --check
+node tools/build-shell.mjs 1.2.1
+node tools/build-shell.mjs 1.2.1 --check
 ```
 
 Windows 回环和 Edge 兼容回归在含 Windows 启动器的本地开发包运行。`JILIU_EDGE` 可指定 Edge 位置。C# 启动器和证书源码及其测试属于旧 Windows 和局域网备用入口。正式 iPhone 入口使用公开托管提供的 HTTPS，正式发布请使用 `tools/stage-pages.mjs` 输出的受审查静态目录，保留相对资源路径和标准 JavaScript MIME。更改外壳文件后重建指纹清单，发布前检查文件完整性。

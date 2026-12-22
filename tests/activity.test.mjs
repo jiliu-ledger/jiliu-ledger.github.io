@@ -8,8 +8,8 @@ import {parseUnits,putPosition,recordPositionTrade,setPortfolioCash} from '../ap
 import {fetchDividendNotices,fetchPublicMarketQuote,searchPublicMarket} from '../app/market.mjs'
 const at='2026-12-08T05:30:00.000Z'
 const security={code:'600900',market:'sh',kind:'stock',currency:'CNY'}
-const stock={id:'stock',accountId:'broker',name:'虚构股票',category:'权益',security,quantity:parseUnits('300'),cost:839010,
-  quote:{kind:'price',price:parseUnits('31.15'),date:'2026-12-08',at:null,source:'虚构报价'}}
+const stock={id:'stock',accountId:'broker',name:'虚构股票',category:'权益',security,quantity:parseUnits('80'),cost:98760,
+  quote:{kind:'price',price:parseUnits('15'),date:'2026-12-08',at:null,source:'虚构报价'}}
 function portfolio(){
   const s=empty()
   s.accounts.push({id:'broker',name:'虚构券商',kind:'invest',balance:0,balanceAt:null,apr:null,minimum:null})
@@ -17,17 +17,17 @@ function portfolio(){
   setPortfolioCash(s,'broker',5000,at)
   return s
 }
-test('长江电力示例按单位成本精确换算，极端总成本预警，旧成本不隐式改变',()=>{
-  assert.deepEqual(positionCost('unit',parseUnits('27.967'),parseUnits('300'),parseUnits('31.15')),
-    {cost:839010,market:934500,profit:95490,suspicious:false})
-  assert.equal(positionCost('total',2797,parseUnits('300'),parseUnits('31.15')).suspicious,true)
+test('单位成本精确换算、明显不符时提醒，保存不隐式改写成本',()=>{
+  assert.deepEqual(positionCost('unit',parseUnits('12.345'),parseUnits('80'),parseUnits('15')),
+    {cost:98760,market:120000,profit:21240,suspicious:false})
+  assert.equal(positionCost('total',99,parseUnits('80'),parseUnits('15')).suspicious,true)
   assert.equal(positionCost('unit',0,parseUnits('1')).cost,0)
-  assert.equal(impliedUnitCost(839010,parseUnits('300')),parseUnits('27.967'))
+  assert.equal(impliedUnitCost(98760,parseUnits('80')),parseUnits('12.345'))
   const s=portfolio(), old={...s,version:4};delete old.activity
   const migrated=migrate(old), {activity,...remaining}=migrated
   assert.deepEqual(remaining,{...old,version:5})
   assert.deepEqual(activity,empty().activity)
-  assert.equal(migrated.accounts[0].balance,939500)
+  assert.equal(migrated.accounts[0].balance,620000)
 })
 test('支付与银行通知分辨用途，亲情卡同笔进待核对，账户余额不变',async()=>{
   const s=portfolio(), balance=s.accounts[0].balance
