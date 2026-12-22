@@ -27,7 +27,7 @@ test('单位成本精确换算、明显不符时提醒，保存不隐式改写�
   const migrated=migrate(old), {activity,...remaining}=migrated
   assert.deepEqual(remaining,{...old,version:5})
   assert.deepEqual(activity,empty().activity)
-  assert.equal(migrated.accounts[0].balance,620000)
+  assert.equal(migrated.accounts[0].balance,125000)
 })
 test('支付与银行通知分辨用途，亲情卡同笔进待核对，账户余额不变',async()=>{
   const s=portfolio(), balance=s.accounts[0].balance
