@@ -1,6 +1,6 @@
 import {cents,money,signedMoney,today,time,uid,snapshot} from './model.mjs'
 import {formatUnits,parseUnits,recordPositionTrade,tracked} from './portfolio.mjs'
-import {addBills,billDirections,billSources,billTypes,createManualBill,csvText,localBillDay,normalizeText,parseBillRows,parseNotice,parseNoticeFile,readDelimited,shortcutPattern} from './bills.mjs'
+import {addBills,billDirections,billSources,billTypes,createManualBill,csvText,localBillDay,normalizeText,parseBillRows,noticeSource,parseRawLog,parseNoticeFile,readDelimited,shortcutPattern} from './bills.mjs'
 import {fetchDividendNotices} from './market.mjs'
 import {excelSheets} from './xlsx-bills.mjs'
 import {dividendStatus,dividendTotals,listSpending,pastMonths,referenceTotals,spendingProjection,unlockCoverage} from './activity.mjs'
@@ -12,7 +12,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
   const pending=()=>s().activity.bills.filter(b=>b.status==='pending')
   const validChoice=(set,k)=>Object.hasOwn(set,k)
   const write=async (mutate,message)=>{await commit(mutate,message);close()}
-  const prettyTime=b=>b.precision==='day'?localBillDay(b.at):new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(b.at))+(b.precision==='captured'?' · 按采集时间':'')
+  const prettyTime=b=>b.precision==='day'?localBillDay(b.at):new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(b.at))+(b.precision==='captured'?' · 按采集时间':'')
   const billLine=b=>row(b.merchant||billTypes[b.kind],b.direction==='out'?money(b.amount):signedMoney(b.amount),[prettyTime(b),billSources[b.source],billTypes[b.kind],b.category,b.candidate&&'疑似同笔'].filter(Boolean).join(' · '))
   const billList=bills=>bills.map(b=>`<article class="ledger-entry">${billLine(b)}<div class="wrap end">${quiet('核对','bill-edit',b.id)}</div></article>`).join('')
 
@@ -30,7 +30,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
     return `<div class="cols"><div class="stack">${section('账单收件箱',`<div class="wrap">${btn('导入账单','bill-import',{cls:''})}${quiet('快速补录','bill-add')}${quiet('通知采集设置','bill-shortcut')}</div><p class="small">${review.length} 笔待核对。账单用于消费分析，资产余额按账户实际余额更新。</p>${review.some(b=>!b.candidate&&b.kind!=='unknown')?quiet('批量确认无疑似重复的账单','bill-batch'):''}${billList(review.slice(0,billLimit))||'<p class="small">当前没有待核对账单。</p>'}${review.length>billLimit?quiet('显示更多','bill-more'):''}`)}${section('已确认记录',(billList(received.slice(0,billLimit))||'<p class="small">已确认的账单显示在这里。</p>')+(received.length>billLimit?quiet('显示更多已确认记录','bill-more'):''))}</div><div class="stack">${section('本月已确认消费',`<p class="big cash-figure">${money(data.total)}</p>${progress||'<p class="small">确认账单后查看分类和预算。</p>'}`,quiet('分类与预算','bill-category'))}${section('最近月份',past)}${section('支出估算',forecast?`<p class="small">月必要生活费约 ${money(forecast.estimate)}。完整月份消费约 ${money(forecast.range[0])} 至 ${money(forecast.range[1])}。</p>`:'<p class="small">最近三个已结束月份核对完整并分类后，才用账单估算必要支出。</p>',quiet('确认月份完整','bill-coverage'))}</div></div>`
   }
 
-  async function fromFile(file,source){
+  async function fromFile(file,source,captured,anchor){
     if(!file.size||file.size>8*1024*1024)throw Error('请选择不超过 8 MB 的账单文件。')
     const lower=file.name.toLowerCase(), bytes=await file.arrayBuffer()
     if(lower.endsWith('.xlsx')){
@@ -49,45 +49,87 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
     const text=csvText(bytes)
     const preamble=text.split(/\r?\n/).slice(0,12).join(' ')+file.name
     const detected=/微信支付.*账单|微信支付.*流水/.test(preamble)?'wechat':/支付宝.*账单|支付宝.*交易记录/.test(preamble)?'alipay':source
-    return /^\uFEFF?\s*JILIU1\||^\s*JILIU1\|/.test(text)?parseNoticeFile(text):parseBillRows(readDelimited(text),detected)
+    if(text.trimStart().startsWith('JILIU1|'))return parseNoticeFile(text)
+    if(lower.endsWith('.txt')&&!/(?:日期|时间).*[,\t].*(?:金额|支出)|金额.*[,\t].*(?:日期|时间)/.test(preamble)){
+      return parseRawLog(text,{source:noticeSource(file.name,detected),anchor,captured})
+    }
+    return parseBillRows(readDelimited(text),detected)
   }
 
-  function importBills(){
-    modal('导入本机账单',`${select('source','账单来源',billSources,'bank')}<label class="field">选择账单文件<input type="file" name="files" accept=".txt,.csv,.tsv,.xlsx,.xls" multiple></label><p class="small">可选微信、支付宝或银行导出的文件。快捷指令文件会识别各自来源。</p><details><summary>粘贴通知或从截图提取的文字</summary>${area('text','交易文字','',60000)}${input('captured','实际交易日期和时刻','',{type:'datetime-local'})}</details>`,async (f,form)=>{
+  function importBills(quick=false){
+    modal('导入本机账单',`${select('source','账单来源',billSources,'bank')}<label class="field">选择账单文件<input type="file" name="files" accept=".txt,.csv,.tsv,.xlsx,.xls" multiple></label><p class="small">可同时选建行、微信两份 TXT，每笔正文另起一行。继续追加到原文件，避免清空后相同正文被当成旧记录。也支持 CSV、XLSX。</p><details><summary>粘贴通知或从截图提取的文字</summary>${area('text','交易文字','',60000)}</details><details><summary>跨年或缺少时间？</summary>${input('anchor','无年份记录截止日',today(),{type:'date'})}<p class="small">按不晚于截止日的最近年份推算。多年记录请按年拆分。缺日期的交易可在下一步逐笔补充。</p></details>`,async (f,form)=>{
+      const active=()=>form.isConnected&&form.closest('dialog')?.open
       const sources=[...form.elements.files.files]
       if(sources.length>12)throw Error('每次可选择 12 个账单文件。')
-      let rows=[],skipped=0
+      const rows=[],missing=[],warnings=[]
+      let skipped=0,inferred=0
+      const collect=batch=>{
+        rows.push(...batch.rows)
+        skipped+=batch.skipped
+        inferred+=batch.inferred||0
+        missing.push(...(batch.missing||[]))
+        if(rows.length+missing.length>10000)throw Error('每批最多一万条记录。')
+      }
       for(const file of sources){
-        const batch=await fromFile(file,f.source)
-        rows.push(...batch.rows);skipped+=batch.skipped
-        if(rows.length>10000)throw Error('请把超过一万条的账单分批导入。')
+        let batch
+        try{batch=await fromFile(file,f.source,null,f.anchor||today())}
+        catch(err){warnings.push(err.message);continue}
+        collect(batch)
       }
-      if(f.text.trim()){
-        if(f.text.trim().startsWith('JILIU1|')){const batch=await parseNoticeFile(f.text);rows.push(...batch.rows);skipped+=batch.skipped}
-        else {
-          const captured=f.captured?new Date(f.captured+'+08:00').toISOString():null
-          const entry=await parseNotice(f.text,{source:f.source,captured})
-          if(entry)rows.push(entry);else skipped++
-        }
+      if(f.text.trim())collect(f.text.trim().startsWith('JILIU1|')?await parseNoticeFile(f.text):await parseRawLog(f.text,{source:f.source,anchor:f.anchor||today()}))
+      if(!active())return
+      const prior=new Set(s().activity.bills.map(b=>b.signature))
+      const undated=missing.filter(b=>!prior.has(b.signature))
+      const summary=()=>warnings.map(w=>notice(w)).join('')+(inferred?notice('有 '+inferred+' 笔年份按截止日推算，请核对跨年记录。'):'')
+      if(undated.length){
+        if(undated.length>200)throw Error('缺日期记录过多，请分批或改用官方账单。')
+        modal('补充交易时间',summary()+'<p class="small">以下通知没有完整日期。请核对实际时间，留空将跳过该笔。不会用导入时刻代替。</p>'+undated.map((b,i)=>input('stamp'+i,esc(billSources[b.source]+' · '+billDirections[b.direction]+' '+money(b.amount)+' '+b.merchant),'',{type:'datetime-local'})).join(''),async fields=>{
+          const dated=[]
+          undated.forEach((b,i)=>{
+            const when=fields['stamp'+i]
+            if(when)dated.push({...b,at:new Date(when+'+08:00').toISOString(),precision:'minute'})
+          })
+          showPreview([...rows,...dated],skipped+undated.length-dated.length)
+        },'预览账单')
+        return
       }
-      if(!rows.length)throw Error('没有识别到交易。请核对来源、金额及日期，或快速补录。')
-      const preview=structuredClone(s().activity), copy=structuredClone(rows)
-      const result=addBills(preview,copy)
-      const added=preview.bills.slice(s().activity.bills.length)
-      modal('核对导入结果',`<p>可新增 ${result.added} 笔，重复 ${result.duplicates} 笔，疑似同笔 ${result.suspect} 笔，无法识别 ${skipped} 笔。</p>${added.slice(0,12).map(billLine).join('')}${added.length>12?'<p class="small">这里只预览前 12 笔，全部可在收件箱核对。</p>':''}`,async ()=>{
-        if(!result.added){close();return}
-        let saved
-        await commit(next=>{saved=addBills(next.activity,structuredClone(rows));if(!saved.added)return false},'导入结果已保存')
-        close()
-        toast(`新增 ${saved.added} 笔待核对账单`)
-      },result.added?'放入收件箱':'完成')
+      showPreview(rows,skipped)
+      function showPreview(rows,skipped){
+        if(!rows.length && !missing.length)throw Error(warnings.join(' ')||'未识别到有效交易，请检查文件或正文。')
+        if(!rows.length&&undated.length)throw Error('请至少填写一笔交易的时间。')
+        const preview=structuredClone(s().activity), copy=structuredClone(rows)
+        const result=addBills(preview,copy)
+        const added=preview.bills.slice(s().activity.bills.length)
+        const safe=added.filter(b=>!b.candidate&&b.kind!=='unknown'&&b.precision!=='captured')
+        const quickConfirm=safe.length?`<label class="check"><input type="checkbox" name="confirmKnown">同时确认 ${safe.length} 笔类型明确、时间明确且无疑似重复的账单，稍后再分类</label>`:''
+        const safeIds=new Set(safe.map(b=>b.id))
+        modal('核对导入结果',summary()+`<p>可新增 ${result.added} 笔，重复 ${result.duplicates+missing.length-undated.length} 笔，疑似同笔 ${result.suspect} 笔，无法识别 ${skipped} 笔。</p>${added.slice(0,12).map(billLine).join('')}${added.length>12?'<p class="small">这里只预览前 12 笔，全部可在收件箱核对。</p>':''}${quickConfirm}`,async fields=>{
+          if(!result.added){close();return}
+          let saved
+          let confirmed=0
+          await commit(next=>{
+            saved=addBills(next.activity,structuredClone(rows))
+            if(!saved.added)return false
+            if(fields.confirmKnown)for(const b of next.activity.bills){
+              if(safeIds.has(b.id)&&!b.candidate&&b.status==='pending'){b.status='confirmed';confirmed++}
+            }
+          },'导入结果已保存')
+          close()
+          toast(`已确认 ${confirmed} 笔 · 新增待核对 ${saved.added-confirmed} 笔`)
+        },result.added?'放入收件箱':'完成')
+      }
     },'预览账单')
+    if(quick){
+      const form=modalForm()
+      form.elements.files.onchange=()=>{if(form.elements.files.files.length)form.requestSubmit()}
+      form.elements.files.click()
+    }
   }
 
   function billForm(id){
     const original=s().activity.bills.find(b=>b.id===id)
     const paired=original?.candidate?s().activity.bills.find(b=>b.id===original.candidate):null
-    modal(original?'核对账单':'快速补录',`${paired?notice(`疑似同笔 · ${billSources[paired.source]} ${money(paired.amount)} · ${prettyTime(paired)}`):''}${original?billLine(original):''}${grid(select('direction','资金方向',billDirections,original?.direction??'out'),select('kind','交易类型',billTypes,original?.kind??'expense'))}${grid(input('date','交易日期',original?localBillDay(original.at):today(),{type:'date',required:true}),amount('amount','金额（元）',original?.amount,{required:true}))}${input('merchant','商户（选填）',original?.merchant,{max:60})}${select('category','消费分类',categories(true),original?.category??'')}${paired?'<p class="small">确认保留会把这笔当作独立交易。若是同笔，请点下方忽略。</p>':''}${original?quiet('标为重复或忽略','bill-ignore',id):''}`,async f=>{
+    modal(original?'核对账单':'快速补录',`${paired?notice(`疑似同笔 · ${billSources[paired.source]} ${money(paired.amount)} · ${prettyTime(paired)}`):''}${original?billLine(original):''}${grid(select('direction','资金方向',billDirections,original?.direction??'out'),select('kind','交易类型',billTypes,original?.kind??'expense'))}${grid(input('date','交易日期',original?localBillDay(original.at):today(),{type:'date',required:true}),amount('amount','金额（元）',original?.amount,{required:true}))}${original?input('clock','实际时间（选填）',original.precision==='day'?'':new Date(Date.parse(original.at)+28800000).toISOString().slice(11,16),{type:'time'}):''}${input('merchant','商户（选填）',original?.merchant,{max:60})}${select('category','消费分类',categories(true),original?.category??'')}${paired?'<p class="small">确认保留会把这笔当作独立交易。若是同笔，请点下方忽略。</p>':''}${original?quiet('标为重复或忽略','bill-ignore',id):''}`,async f=>{
       const entry=createManualBill(f)
       if(entry.kind==='unknown')throw Error('请先为账单选择明确的交易类型。')
       if(entry.kind==='expense'&&entry.direction!=='out'||entry.kind==='refund'&&entry.direction!=='in')throw Error('请核对消费或退款的收支方向。')
@@ -96,7 +138,10 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
         const keepCategory=['expense','refund'].includes(entry.kind)?f.category||null:null
         if(original){
           const saved=a.bills.find(b=>b.id===id)
-          const effective=f.date===localBillDay(saved.at)?{at:saved.at,precision:saved.precision}:{at:entry.at,precision:entry.precision}
+          const clock=new Date(Date.parse(saved.at)+28800000).toISOString().slice(11,16)
+          const effective=f.clock&&(f.clock!==clock||f.date!==localBillDay(saved.at)||saved.precision==='day')?
+            {at:new Date(f.date+'T'+f.clock+':00+08:00').toISOString(),precision:'minute'}:
+            f.date===localBillDay(saved.at)?{at:saved.at,precision:saved.precision}:{at:entry.at,precision:entry.precision}
           Object.assign(saved,effective,{direction:entry.direction,kind:entry.kind,amount:entry.amount,merchant:entry.merchant,category:keepCategory,status:'confirmed',candidate:null})
         }else a.bills.push({...entry,category:keepCategory,status:'confirmed'})
         if(keepCategory&&entry.merchant){
@@ -146,7 +191,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
       f=>write(next=>{next.activity.completeMonths=[...next.activity.completeMonths.filter(m=>!months.includes(m)),...months.filter(m=>f['month_'+m])]},'月份覆盖已保存'))
   }
   function shortcutGuide(){
-    modal('iPhone 通知采集',`<p>建行和微信继续使用各自独立的通知自动化。两者都只把筛选后的交易文字追加到「我的 iPhone」上的文件；打开积流后再批量导入。</p><ol class="shortcut-steps"><li><b>保留两条来源触发器。</b>建行选择「动账提醒」，来源设 ccb。微信选择微信 App 的交易提醒，来源设 wechat。匹配正文后排除验证码、余额和账号信息。</li><li><b>每条单独添加「当前日期」与「格式化日期」</b>，输出用 ISO 8601。把下方同来源模板里的日期和匹配结果占位处换成快捷指令变量。</li><li><b>每条单独追加到本机文件。</b>「追加到文件」分别选「我的 iPhone/积流账单/建行.txt」和「我的 iPhone/积流账单/微信.txt」，关闭「询问存储位置」。模板末尾留一个换行。文件都可在积流一次选择导入。</li></ol>${area('capture-rule','匹配文本规则',shortcutPattern,2000)}<div class="wrap">${quiet('复制匹配规则','bill-copy','capture-rule')}</div><div class="shortcut-template"><h3>建设银行模板</h3>${area('capture-layout-ccb','来源 ccb','JILIU1|ccb|〔格式化后的当前日期〕|〔建行匹配结果〕',500)}<div class="wrap">${quiet('复制建行模板','bill-copy','capture-layout-ccb')}</div></div><div class="shortcut-template"><h3>微信模板</h3>${area('capture-layout-wechat','来源 wechat','JILIU1|wechat|〔格式化后的当前日期〕|〔微信匹配结果〕',500)}<div class="wrap">${quiet('复制微信模板','bill-copy','capture-layout-wechat')}</div></div><p class="small">每条记录只保留时间、金额、方向、来源及可识别商户。疑似重复项会在导入后并列待核对。锁屏静默追加与微信真实触发仍需在 iPhone 首次验证。</p>`)
+    modal('iPhone 通知采集',`<p>已有「积流建行账单.txt」和「积流微信账单.txt」可直接多选导入。每行一笔，缺时间的会提示补充。积流不会后台读取文件。原始通知可能含隐私，请妥善保管。</p><details><summary>可选 · 自动附加时间和精简正文</summary><p>建行和微信继续使用各自独立的通知自动化。两者都只把筛选后的交易文字追加到「我的 iPhone」上的文件；打开积流后再批量导入。</p><ol class="shortcut-steps"><li><b>保留两条来源触发器。</b>建行选择「动账提醒」，来源设 ccb。微信选择微信 App 的交易提醒，来源设 wechat。匹配正文后排除验证码、余额和账号信息。</li><li><b>每条单独添加「当前日期」与「格式化日期」</b>，输出用 ISO 8601。把下方同来源模板里的日期和匹配结果占位处换成快捷指令变量。</li><li><b>每条单独追加到本机文件。</b>「追加到文件」分别选「我的 iPhone/积流账单/建行.txt」和「我的 iPhone/积流账单/微信.txt」，关闭「询问存储位置」。模板末尾留一个换行。文件都可在积流一次选择导入。</li></ol>${area('capture-rule','匹配文本规则',shortcutPattern,2000)}<div class="wrap">${quiet('复制匹配规则','bill-copy','capture-rule')}</div><div class="shortcut-template"><h3>建设银行模板</h3>${area('capture-layout-ccb','来源 ccb','JILIU1|ccb|〔格式化后的当前日期〕|〔建行匹配结果〕',500)}<div class="wrap">${quiet('复制建行模板','bill-copy','capture-layout-ccb')}</div></div><div class="shortcut-template"><h3>微信模板</h3>${area('capture-layout-wechat','来源 wechat','JILIU1|wechat|〔格式化后的当前日期〕|〔微信匹配结果〕',500)}<div class="wrap">${quiet('复制微信模板','bill-copy','capture-layout-wechat')}</div></div><p class="small">每条记录只保留时间、金额、方向、来源及可识别商户。疑似重复项会在导入后并列待核对。锁屏静默追加与微信真实触发仍需在 iPhone 首次验证。</p></details>`)
   }
 
   const holdings=()=>Object.fromEntries(s().holdings.filter(h=>h.position).map(h=>[h.id,h.name+' '+h.position.security.code]))
@@ -236,7 +281,7 @@ export function activityViews({current,modal,close,commit,render,esc,row,section
     },'生活目标已保存'))
   }
   return {billsPage, pending, actions:{
-    'bill-import':importBills,'bill-add':()=>billForm(),'bill-edit':billForm,'bill-ignore':ignoreBill,'bill-batch':confirmBatch,
+    'bill-import':()=>importBills(),'bill-quick':()=>importBills(true),'bill-add':()=>billForm(),'bill-edit':billForm,'bill-ignore':ignoreBill,'bill-batch':confirmBatch,
     'bill-category':categoryForm,'bill-coverage':monthForm,'bill-shortcut':shortcutGuide,'bill-more':()=>{billLimit+=20;render()},
     'bill-copy':async field=>{
       const textarea=document.querySelector(`dialog[open] textarea[name="${CSS.escape(field)}"]`)

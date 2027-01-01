@@ -10,7 +10,7 @@ const excluded=new Set(['sw.js','shell-release.js'])
 const names=(await readdir(app,{withFileTypes:true}))
   .filter(entry=>entry.isFile()&&!excluded.has(entry.name))
   .map(entry=>entry.name).sort()
-if(!names.includes('index.html')||names.some(name=>!/^[a-z0-9_-]+\.(?:html|css|mjs|png|webmanifest)$/i.test(name))) {
+if(!names.includes('index.html')||names.some(name=>!['ocr-worker.js','ocr-core.js','ocr-notices.txt','chi_sim.traineddata.gz'].includes(name)&&!/^[a-z0-9_-]+\.(?:html|css|mjs|png|webmanifest)$/i.test(name))) {
   throw Error('Unexpected static application files. Adjust the release rule deliberately.')
 }
 const launcher=await readFile(new URL('./Serve.cs',import.meta.url),'utf8')

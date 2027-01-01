@@ -197,7 +197,7 @@ export function csvText(bytes){
 }
 
 export function addBills(activity,rows) {
-  const exact=new Set(), signedIds=new Set(), nearby=new Map()
+  const exact=new Set(), signedIds=new Set(), nearby=new Map(), legacy=new Map()
   const isBank=b=>['ccb','abc','sms','bank'].includes(b.source)
   const keyOf=b=>[b.direction,b.amount].join(':')
   function index(row){
@@ -205,6 +205,7 @@ export function addBills(activity,rows) {
     if(row.reference)signedIds.add([row.source,row.direction,row.amount,row.reference].join('|'))
     if(row.status==='ignored')return
     const key=keyOf(row), minute=Math.floor(Date.parse(row.at)/60000)
+    if(row.source==='bank'&&row.precision==='captured'&&row.kind==='unknown')legacy.set(key+localBillDay(row.at),row)
     const bucket=nearby.get(key)??new Map(), list=bucket.get(minute)??[]
     list.push(row);bucket.set(minute,list);nearby.set(key,bucket)
   }
@@ -229,6 +230,8 @@ export function addBills(activity,rows) {
         return close&&(family||possiblePurchase||copies||sameKind&&(bankPair||sameMerchant||twoImports))
       })
     }
+    // Older pasted bank rows may carry an import time. Suggest review, never merge by amount.
+    if(!match&&row.source==='ccb')match=legacy.get(keyOf(row)+localBillDay(row.at))
     if(match){row.candidate=match.id;if(match.status==='pending'&&!match.candidate)match.candidate=row.id;suspect++}
     const learned=activity.rules.find(rule=>rule.merchant===normalizeText(row.merchant))
     if(!match&&learned&&['expense','refund'].includes(row.kind))row.category=learned.category
@@ -246,3 +249,51 @@ export function createManualBill(form){
     sub:'manual',reference:null,signature:'manual-'+id}),id}
 }
 export function billDayNow(){return today()}
+
+// Raw Shortcuts logs are append-only. No notification text enters the ledger.
+export function noticeSource(label,fallback){
+  if(/建行|建设银行|\bccb\b/i.test(label))return 'ccb'
+  if(/微信|wechat/i.test(label))return 'wechat'
+  return fallback
+}
+
+export async function parseRawLog(text,{source='bank',anchor=today(),captured=null}={}){
+  const lines=String(text).replace(/^\uFEFF/,'').split(/\r\n?|\n/).map(normalizeText).filter(Boolean)
+  if(lines.length>10000||!isDay(anchor))throw Error('请核对截止日期，每批最多一万行。')
+  const rows=[],seen=new Map(),missing=[]
+  let skipped=0,inferred=0
+  for(const line of lines){
+    if(line.length>4096||/验证码|动态密码|安全码|OTP|支付失败|扣款失败|交易失败|未支付|待支付|待付款|待扣款|即将扣|预计扣|拟扣|支付取消|已取消|请勿|\d+\.\d{3,}元/i.test(line)){skipped++;continue}
+    const src=source==='bank'?noticeSource(line,source):source
+    const date=/(?:^|[^\d])(?:(20\d\d)[年./-])?(\d{1,2})月(\d{1,2})日\s*(?:(\d{1,2})\s*[时:]\s*(\d{1,2})分?(?:[: ]?(\d{1,2})秒)?)?/.exec(line)
+    let body=line, guess=false
+    if(date){
+      const [,year,m,d,h,min,sec]=date
+      const suffix=pad(m)+'-'+pad(d)
+      const day=(year||Number(anchor.slice(0,4))-Number(suffix>anchor.slice(5)))+'-'+suffix
+      if(!isDay(day)||Number(h)>23||Number(min)>59||Number(sec)>59){skipped++;continue}
+      body=day+(h?' '+pad(h)+':'+pad(min)+(sec?':'+pad(sec):''):'')+' '+line
+      guess=!year
+    }
+    if(/支付成功|付款成功/.test(body)&&!/(?:人民币|[¥￥]|RMB|元)/i.test(body)){
+      body=body.replace(/((?:支付|付款)成功\s*:?\s*)(\d+(?:\.\d{1,2})?)(?=\s|$)/,'$1¥$2')
+    }
+    const stamp=readBillTime(body)
+    if(!stamp&&/(?:20\d{2}[-年/.]\d{1,2}|\d{1,2}月\d{1,2}日)/.test(body)){skipped++;continue}
+    const entry=await parseNotice(body,{source:src,captured:captured||anchor+'T00:00:00+08:00'})
+    if(!entry){skipped++;continue}
+    const key=await digest([src,normalizeText(line)].join('|'))
+    const count=(seen.get(key)??0)+1
+    seen.set(key,count)
+    if(guess)entry.signature='ym-'+key
+    if(!stamp){
+      // An undated line has a stable identity even when a later import supplies a different time.
+      entry.signature='raw-'+key
+      if(!captured){missing.push(entry)}
+    }
+    if(count>1)entry.signature+='-'+count
+    if(guess)inferred++
+    if(stamp||captured)rows.push(entry)
+  }
+  return {rows,missing,inferred,skipped}
+}

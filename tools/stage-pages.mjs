@@ -6,10 +6,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // A hosting release contains only these reviewed application files. A new file
 // requires an explicit code review here and a matching offline-shell update.
 export const publicFiles = Object.freeze([
-  'activity-ui.mjs', 'activity.mjs', 'bills.mjs', 'demo.mjs', 'focus.mjs',
+  'activity-ui.mjs', 'activity.mjs', 'bills.mjs', 'chi_sim.traineddata.gz', 'demo.mjs', 'focus.mjs',
   'icon-192.png', 'icon-512.png', 'index.html', 'ledger.mjs', 'manifest.webmanifest',
-  'market.mjs', 'model.mjs', 'nav.mjs', 'offline.mjs', 'planning.mjs',
-  'portfolio.mjs', 'quotes.mjs', 'shell-release.js', 'store.mjs', 'style.css',
+  'market.mjs', 'model.mjs', 'nav.mjs', 'ocr-core.js', 'ocr-engine.mjs', 'ocr-notices.txt', 'ocr-worker.js',
+  'offline.mjs', 'planning.mjs',
+  'portfolio.mjs', 'quotes.mjs', 'recognition.mjs', 'shell-release.js', 'store.mjs', 'style.css',
   'sw.js', 'ui.mjs', 'xlsx-bills.mjs'
 ])
 

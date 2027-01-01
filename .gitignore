@@ -25,3 +25,9 @@ work/
 *备份*.json
 .DS_Store
 Thumbs.db
+
+/app/chi_sim.traineddata.gz
+/app/ocr-core.js
+/app/ocr-engine.mjs
+/app/ocr-notices.txt
+/app/ocr-worker.js
