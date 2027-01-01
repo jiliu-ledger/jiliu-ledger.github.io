@@ -14,7 +14,7 @@ const playwright = await import(pathToFileURL(join(resolve(packageDirectory), 'i
 const engines = process.env.JILIU_TEST_BROWSER ? [process.env.JILIU_TEST_BROWSER] : ['chromium', 'webkit']
 const scope = process.env.JILIU_PAGES_PREFIX || '/'
 if (!/^(?:\/[a-z\d-]+)*\/$/.test(scope)) throw new Error('Invalid JILIU_PAGES_PREFIX.')
-const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
+const mime = { '.gz':'application/gzip', '.txt':'text/plain', '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png' }
 const files = new Map(await Promise.all(publicFiles.map(async name => [name, await readFile(join(staged, name))])))
 
@@ -296,6 +296,62 @@ for (const name of engines) {
     await update.waitFor({ state: 'hidden' })
     await offline.reload()
     await visible(offline, '¥12,496')
+
+    // Check the actual raw logs against the offline shell, including missing time.
+    const rawLogs=[
+      {name:'积流建行账单.txt',mimeType:'text/plain',buffer:Buffer.from('储蓄账户11月17日16时28分支出人民币7.05元。\n')},
+      {name:'积流微信账单.txt',mimeType:'text/plain',buffer:Buffer.from('支付成功 7.05元\n')}
+    ]
+    const quick=async()=>{
+      const picker=offline.waitForEvent('filechooser')
+      await offline.locator('[data-action=bill-quick]').click()
+      await (await picker).setFiles(rawLogs)
+    }
+    await quick()
+    await update.locator('[name=stamp0]').fill('2026-11-17T16:28')
+    await update.locator('[type=submit]').click()
+    await update.getByText(/可新增 2 笔/).waitFor()
+    await update.getByText(/16:28.*建设银行/).first().waitFor()
+    await update.locator('[type=submit]').click()
+    await update.waitFor({state:'hidden'})
+    await quick()
+    await update.getByText(/可新增 0 笔，重复 2 笔/).waitFor()
+    await update.locator('[type=submit]').click()
+    await update.waitFor({state:'hidden'})
+    await offline.locator('nav a[href="#accounts"]').click()
+    await offline.locator('[data-action=read-assets]').click()
+    if(process.env.JILIU_OCR_CJK_TEST==='1'){
+      const png=await offline.evaluate(()=>{
+        const canvas=document.createElement('canvas')
+        canvas.width=1080;canvas.height=400
+        const ctx=canvas.getContext('2d')
+        ctx.fillStyle='white';ctx.fillRect(0,0,1080,400)
+        ctx.fillStyle='#222';ctx.font='44px "Noto Sans CJK SC"'
+        ctx.fillText('建设银行',50,100)
+        ctx.fillText('账户余额  1,234.56 元',50,205)
+        return canvas.toDataURL().split(',')[1]
+      })
+      await update.locator('[name=screens]').setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')})
+    }else{
+      await update.locator('summary').click()
+      await update.locator('[name=pasted]').fill('建设银行\n账户余额 1,234.56 元')
+    }
+    await update.locator('[type=submit]').click()
+    await update.locator('[name=account0]').waitFor({timeout:30000})
+    assert.equal(await update.locator('[name=amount0]').inputValue(),'1234.56')
+    await update.locator('[name=account0]').selectOption({label:'虚构发布测试账户'})
+    await update.locator('[name=use0]').check()
+    await update.locator('[type=submit]').click()
+    await update.getByText(/更新.*1,234.56/).waitFor()
+    await update.locator('[type=checkbox]').check()
+    await update.locator('[type=submit]').click()
+    await update.waitFor({state:'hidden'})
+    await offline.locator('[data-action=undo-assets]').click()
+    await update.locator('[type=submit]').click()
+    await update.waitFor({state:'hidden'})
+    await offline.locator('nav a[href="#home"]').click()
+    await offline.reload()
+    await visible(offline,'¥12,496')
 
     assert.deepEqual(errors, [])
     const fallbackEndpoint='https://api.ashareapi.com/v1/quote?code=sh600900'

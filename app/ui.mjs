@@ -1,3 +1,4 @@
+import {assetReader} from './recognition.mjs'
 import {empty,kinds,incomeKinds,goalKinds,terms,risks,recordKinds,keys,uid,today,time,cents,yuan,money,signedMoney,totals,goalProgress,awardGoals,snapshot,performance,exposure,planItems,makeBrief,sum} from './model.mjs'
 import {openStore,readStore,writeStore,readStoreRevision,encode,decode,BACKUP_MAX_BYTES} from './store.mjs'
 import {demo} from './demo.mjs'
@@ -145,7 +146,7 @@ function home() {
   const dueDividend=state.activity.dividends.some(d=>['announced','review'].includes(d.status)&&d.pay<=today(new Date(Date.now()+7*86400000)))
   const markStatus=state.holdings.some(h=>h.position?.quantity)?`<div class="wrap space">${quiet('刷新行情','quote-refresh')}<span class="small" data-market-status role="status">${esc(quoteNotice)}</span></div>`:''
   const backup=has&&!saved&&(!state.lastBackup||Date.now()-Date.parse(state.lastBackup)>14*86400000)?`<div class="space notice between"><span>给这台设备的账本留一份完整备份。</span>${quiet('打开备份','settings')}</div>`:''
-  return heading('财富首页','')+`<div class="cols home-cols"><div class="stack">${hero}${markStatus}<div class="wrap">${quiet(activity.pending().length?`账单收件箱 · ${activity.pending().length}`:'账单收件箱','open-bills')}${state.holdings.some(h=>h.position)?quiet(dueDividend?'有分红待核对':'分红与生活目标','dividend-panel'):''}</div>${nextFocus()}${celebration}</div><div class="stack">${allocationCard(t)}${returns}${starter}</div></div><div class="quick-status small" id="offline-status"><span></span><span>${esc(offline)} · 本机数据</span></div>${backup}`
+  return heading('财富首页','')+`<div class="cols home-cols"><div class="stack">${hero}${markStatus}<div class="wrap">${quiet(activity.pending().length?`账单收件箱 · ${activity.pending().length}`:'账单收件箱','open-bills')}${quiet('导入捷径账单','bill-quick')}${state.holdings.some(h=>h.position)?quiet(dueDividend?'有分红待核对':'分红与生活目标','dividend-panel'):''}</div>${nextFocus()}${celebration}</div><div class="stack">${allocationCard(t)}${returns}${starter}</div></div><div class="quick-status small" id="offline-status"><span></span><span>${esc(offline)} · 本机数据</span></div>${backup}`
 }
 
 const holdingType=h=>h.position?.security.kind??'manual'
@@ -184,7 +185,7 @@ function accounts() {
   const filters=`<div class="holding-filters">${select('holdingsType','持仓类型',{all:'全部',stock:'A 股',etf:'场内 ETF',fund:'场外基金及 QDII',manual:'手工持仓'},holdingsFilter)}${select('holdingsOrder','排序',{value:'市值',return:'收益率',dividend:'年度参考分红'},holdingsSort)}</div>`
   const records=state.records.slice().reverse().map(r=>row(`${r.date} · ${recordKinds[r.kind]}`,r.amount==null?'':money(r.amount),`${state.accounts.find(a=>a.id===r.accountId)?.name??''}${r.note?' · '+r.note:''}`)).join('')
   const holdingActions=investments?`<div class="wrap">${btn('添加证券或基金','security-add',{glyph:'plus',cls:''})}${quiet('手工持仓','holding')}${quiet('分红日历','dividend-panel')}${state.holdings.some(h=>h.position?.quantity)?quiet('刷新行情','quote-refresh'):''}</div>`:''
-  return heading('资产账户','按用途分开存放，在这里一起更新',btn('添加账户','account',{glyph:'plus',cls:''}))+`<div class="wrap subbar">${btn('批量更新余额','balances',{glyph:'refresh'})}${state.accounts.length>1?btn('账户间转账','transfer'):''}${btn('余额历史','history',{glyph:'history'})}</div><div class="cols"><div class="stack">${groups||section('你的账户','<div class="empty"><p class="muted">从一张银行卡开始。账户名称可用简称。</p></div>')}</div><div class="stack">${allocationCard(totals(state.accounts))}${section('持仓',holdingActions+portfolioTop+filters+`<p class="small" data-market-status role="status">${esc(quoteNotice)}</p>`+(positions||'<p class="small">可按代码或名称添加，也可手工估值。</p>'))}${investments?section('投资记录',`<p class="small">从持仓点「记变动」会同步份额。单独添加的记录用于备查。</p>${records?`<details><summary>查看 ${state.records.length} 条记录</summary>${records}</details>`:''}`,quiet('添加记录','record')):''}${ex.stale.length?notice(`以下账户持仓估值待核对 · ${ex.stale.join('、')}`):''}</div></div>`
+  return heading('资产账户','按用途分开存放，在这里一起更新',btn('添加账户','account',{glyph:'plus',cls:''}))+`<div class="wrap subbar">${btn('截图更新资产','read-assets',{cls:''})}${reader.canUndo()?quiet('撤销本次更新','undo-assets'):''}${btn('批量更新余额','balances',{glyph:'refresh'})}${state.accounts.length>1?btn('账户间转账','transfer'):''}${btn('余额历史','history',{glyph:'history'})}</div><div class="cols"><div class="stack">${groups||section('你的账户','<div class="empty"><p class="muted">从一张银行卡开始。账户名称可用简称。</p></div>')}</div><div class="stack">${allocationCard(totals(state.accounts))}${section('持仓',holdingActions+portfolioTop+filters+`<p class="small" data-market-status role="status">${esc(quoteNotice)}</p>`+(positions||'<p class="small">可按代码或名称添加，也可手工估值。</p>'))}${investments?section('投资记录',`<p class="small">从持仓点「记变动」会同步份额。单独添加的记录用于备查。</p>${records?`<details><summary>查看 ${state.records.length} 条记录</summary>${records}</details>`:''}`,quiet('添加记录','record')):''}${ex.stale.length?notice(`以下账户持仓估值待核对 · ${ex.stale.join('、')}`):''}</div></div>`
 }
 
 function goalCard(g,compact=false) {
@@ -360,7 +361,7 @@ function balances(id) {
   const list=id?state.accounts.filter(a=>a.id===id):state.accounts
   if (!list.length) {accountForm();return}
   const fields=list.map((a,i)=>`<div class="balance-row"><h3 class="break">${esc(a.name)} <small>${kinds[a.kind]}</small></h3>${amount(`balance_${i}`,tracked(a)?'未投资现金（元）':'当前余额（元）',portfolioCashLimit(a),{required:true})}${tracked(a)?'<p class="small">持仓市值另行合计。</p>':''}${a.kind!=='debt'?`<details><summary>${invested(a)?'标记本金和盈亏':'标记收入或支出'}（选填）</summary>${flowFields(a,`_${i}`)}</details>`:''}</div>`).join('')
-  modal(id?'更新余额':'批量更新余额',`<p class="small">直接改余额即可。已核对的资金变动可以展开标记，也可以之后补。</p>${fields}${list.length>1?'<label class="check"><input type="checkbox" name="allChecked">我也核对过表内其余余额</label>':''}`,async f=>{
+  modal(id?'更新余额':'批量更新余额',`<p class="small">直接改余额即可。已核对的资金变动可以展开标记，也可以之后补。</p>${quiet('改用截图更新资产','read-assets')}${fields}${list.length>1?'<label class="check"><input type="checkbox" name="allChecked">我也核对过表内其余余额</label>':''}`,async f=>{
     const changes=list.map((a,i)=>{
       const balance=cents(f[`balance_${i}`]), attribution=readFlow(f,`_${i}`,a)
       return {id:a.id,balance,attribution,changed:balance!==portfolioCashLimit(a)||Boolean(attribution.flow)}
@@ -972,10 +973,11 @@ async function restoreFile(file) {
   },'确认覆盖并恢复')
 }
 
+const reader=assetReader({current:()=>state,modal,close,commit,esc,notice,select,input,area,grid,btn,toast})
 const activity=activityViews({current:()=>state,modal,close,commit,render,esc,row,section,btn,quiet,amount,input,select,area,grid,heading,notice,toast})
 
 const actions={
-  ...activity.actions,
+  ...activity.actions, 'read-assets':reader.start,'undo-assets':reader.undoLast,
   'open-bills':()=>{tab='bills';if(page==='assistant')render();else location.hash='assistant'},
   'position-edit':id=>{const h=state.holdings.find(h=>h.id===id&&h.position);if(h)positionForm({security:h.position.security,name:h.name},id,h)},
   'fund-pending':fundPending,'fund-confirm':confirmPendingFund,

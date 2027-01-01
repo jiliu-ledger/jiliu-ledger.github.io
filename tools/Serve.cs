@@ -22,6 +22,7 @@ internal static class Serve
         {"portfolio.mjs", "text/javascript; charset=utf-8"}, {"quotes.mjs", "text/javascript; charset=utf-8"},
         {"planning.mjs", "text/javascript; charset=utf-8"}, {"ledger.mjs", "text/javascript; charset=utf-8"},
         
+        {"chi_sim.traineddata.gz", "application/gzip"}, {"ocr-core.js", "text/javascript; charset=utf-8"}, {"ocr-engine.mjs", "text/javascript; charset=utf-8"}, {"ocr-notices.txt", "text/plain"}, {"ocr-worker.js", "text/javascript; charset=utf-8"}, {"recognition.mjs", "text/javascript; charset=utf-8"},
         {"activity-ui.mjs", "text/javascript; charset=utf-8"}, {"activity.mjs", "text/javascript; charset=utf-8"}, {"bills.mjs", "text/javascript; charset=utf-8"}, {"xlsx-bills.mjs", "text/javascript; charset=utf-8"},
         {"backup.mjs", "text/javascript; charset=utf-8"}, {"sw.js", "text/javascript; charset=utf-8"},
         {"shell-release.js", "text/javascript; charset=utf-8"}, {"manifest.webmanifest", "application/manifest+json"},

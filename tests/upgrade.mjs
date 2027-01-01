@@ -14,7 +14,7 @@ const legacy=path.resolve(baselinePath??path.join(project,'..','积流V1.0','app
 const edge=process.env.JILIU_EDGE??'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const base=process.env.JILIU_SCOPE??'/jiliu/'
 assert.match(base,/^\/(?:[a-z0-9_-]+\/)*$/i)
-const textTypes={'.mjs':'text/javascript','.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.webmanifest':'application/manifest+json'}
+const textTypes={'.gz':'application/gzip','.txt':'text/plain','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.webmanifest':'application/manifest+json'}
 async function assets(directory) {
   return new Map(await Promise.all((await readdir(directory)).map(async name=>[name,await readFile(path.join(directory,name))])))
 }
