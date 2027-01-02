@@ -38,7 +38,7 @@ jobs:
         run: |
           npm ci --prefix tools/ocr --ignore-scripts --no-audit --no-fund
           node tools/ocr/prepare.mjs
-          node tools/build-shell.mjs 1.3.0 --check
+          node tools/build-shell.mjs 1.3.1 --check
 
       - name: Verify financial, data and artifact tests
         run: node --test tests/*.test.mjs
@@ -65,7 +65,7 @@ jobs:
       - name: Check out the published upgrade baseline
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: 51ee7b8cf8f25ae253cf9485cca251cd4a8ad56b # Published V1.2.1
+          ref: 92fd3b6255fa30320a2fccaa59ed6453168a1389 # Published V1.3.0
           path: .published-baseline
           persist-credentials: false
 
@@ -75,6 +75,8 @@ jobs:
           JILIU_SCOPE: /
           JILIU_DATA_BROWSER_DIR: ${{ runner.temp }}
         run: |
+          npm ci --prefix .published-baseline/tools/ocr --ignore-scripts --no-audit --no-fund
+          node .published-baseline/tools/ocr/prepare.mjs
           node tests/upgrade.mjs "$RUNNER_TEMP/jiliu-upgrade" "$GITHUB_WORKSPACE/.published-baseline/app"
           node --test tests/data.test.mjs
 

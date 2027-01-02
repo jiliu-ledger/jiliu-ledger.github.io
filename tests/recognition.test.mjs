@@ -105,3 +105,40 @@ test('不把未说明口径的成本当作总成本，已有持仓可按完整�
   assert.equal(after.code,'600123')
   assert.equal(after.quantity,'150')
 })
+
+test('多卡总览有信用卡页签，只读取相应尾号的实际余额',()=>{
+  const s=fixture()
+  const rows=candidates('账户总览\n银行卡\n储蓄卡 信用卡\n建设银行 (0000)\n可用余额(元) 详情\n12;,345.67\n其他 (8888)\n可用余额(元)\n点击查询',s)
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].account,'a0')
+  assert.equal(rows[0].amount,'12345.67')
+  assert.equal(candidates('截图更新资产\n未识别到余额或持仓\n账户余额 99.98',s).length,0)
+})
+test('列表与深色基金卡片仅采集市值，跨图重复拦截，确认中保留提示',()=>{
+  const s=fixture()
+  const list=candidates('我的持有\n名称 金额/昨日收益 持有收益/率\n示例海外指数 1.222.34 -22.03\n(QDII)A +0.99 -2.33%\n测试债券 201.10 12.32',s)
+  const dark=candidates('持仓基金\n示例海外指数发起 (QDII) A\n单位净值 1.0123\n资产市值 日收益 持仓收益/率\n1,221.12 1.03 0.44\n示例海外指数发起 (QDII) I\n交易确认中\n单位净值 1.23\n资产市值 日收益 持仓收益/率\n211.33 -- --',s)
+  assert.equal(dark.length,2)
+  assert.equal(dark[1].pending,true)
+  assert.equal(list.length,2)
+  for(const x of [...list,...dark])x.account='a1'
+  assert.throws(()=>planAssets(s,[list[0],dark[0]],at),/同名/)
+  const {next}=planAssets(s,list,at)
+  assert.equal(next.accounts[1].balance,143344)
+  const updated=planAssets(next,dark,at).next
+  assert.equal(updated.holdings.length,3)
+  assert.equal(updated.holdings[0].value,122112)
+  validate(updated)
+})
+test('市值快照保留原代码、数量、成本，重复导入不增仓',()=>{
+  const s=fixture()
+  const {next}=planAssets(s,[candidates(sheet,s).at(-1)],at)
+  const entry={type:'fund',name:'示例股',account:'a1',amount:'1520.11'}
+  const updated=planAssets(next,[entry],at).next
+  assert.equal(updated.holdings.length,1)
+  assert.equal(updated.holdings[0].position.quantity,200000000)
+  assert.equal(updated.holdings[0].position.cost,122500)
+  assert.equal(updated.accounts[1].balance,153011)
+  validate(updated)
+  assert.throws(()=>planAssets(updated,[entry],at),/无需重复/)
+})
