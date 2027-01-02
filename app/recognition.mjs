@@ -4,15 +4,16 @@ import {positionCost,impliedUnitCost} from './activity.mjs'
 import {marketCnyStockCode} from './market.mjs'
 
 // Only the local worker receives pixels. Return text and confidence, never persist the image.
-export async function readScreens(files,progress=()=>{},signal){
+export async function readScreens(files,progress=()=>{},signal,state={accounts:[],holdings:[]}){
   if(!files.length)return []
   signal?.throwIfAborted()
   if(files.length>10||files.some(f=>f.size>14*1024*1024||!/^image\/(png|jpeg|webp)$/i.test(f.type)))throw Error('一次选择 1 至 10 张 PNG、JPEG 或 WebP 截图，每张不超过 14 MB。')
+  progress('加载本机 OCR 模块')
   const {default:ocr}=await import('./ocr-engine.mjs')
   const local=path=>new URL(path,import.meta.url).href
   const results=[]
   let worker,timer,stop
-  const cancelled=new Promise((_,reject)=>{stop=()=>reject(Error('识别中断，请换一张清晰截图或粘贴文字。'))})
+  const cancelled=new Promise((_,reject)=>{stop=reason=>reject(Error(typeof reason==='string'?reason.slice(0,240):'识别中断或超时。'))})
   signal?.addEventListener('abort',stop)
   const limit=promise=>{
     clearTimeout(timer)
@@ -20,15 +21,26 @@ export async function readScreens(files,progress=()=>{},signal){
     return Promise.race([promise,cancelled])
   }
   try{
-    progress('正在启动本机识别…')
+    progress('初始化中文识别引擎')
     const ready=ocr.createWorker('chi_sim',1,{workerPath:local('ocr-worker.js'),corePath:local('ocr-core.js'),
-      langPath:local('./'),workerBlobURL:false,cacheMethod:'none',errorHandler:stop})
+      langPath:local('./'),workerBlobURL:false,cacheMethod:'none',errorHandler:err=>stop(typeof err==='string'?err:err?.message)})
     try{worker=await limit(ready)}catch(error){ready.then(w=>w.terminate(),()=>{});throw error}
     await limit(worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'}))
     for(const file of files){
       signal?.throwIfAborted()
       progress('正在识别第 '+(results.length+1)+' / '+files.length+' 张…')
-      const bitmap=await limit(createImageBitmap(file))
+      const started=performance.now()
+      progress('读取图片 '+(results.length+1))
+      let bitmap
+      try{bitmap=await limit(createImageBitmap(file))}
+      catch{
+        const url=URL.createObjectURL(file)
+        try{
+          bitmap=new Image()
+          bitmap.src=url
+          await limit(bitmap.decode())
+        }finally{URL.revokeObjectURL(url)}
+      }
       const canvas=document.createElement('canvas')
       const scale=Math.min(1,1100/bitmap.width,2400/bitmap.height)
       canvas.width=Math.round(bitmap.width*scale)
@@ -36,7 +48,7 @@ export async function readScreens(files,progress=()=>{},signal){
       const ctx=canvas.getContext('2d')
       ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height)
       ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)
-      bitmap.close()
+      bitmap.close?.()
       const pixels=ctx.getImageData(0,0,canvas.width,canvas.height)
       const data=pixels.data
       let dark=0
@@ -45,9 +57,27 @@ export async function readScreens(files,progress=()=>{},signal){
         for(let i=0;i<data.length;i+=4)for(let j=0;j<3;j++)data[i+j]=255-data[i+j]
         ctx.putImageData(pixels,0,0)
       }
+      progress('中文文字识别 '+(results.length+1))
       const {data:out}=await limit(worker.recognize(canvas,{}, {text:true}))
+      let text=out.text,raw=text,confidence=out.confidence
+      progress('解析截图字段')
+      if(!candidates(text,state).length&&!/美元|港币|港元|美金|USD|HKD|信用卡|截图更新资产/i.test(text)){
+        progress('按屏幕位置重读分散的文字和数字')
+        await limit(worker.setParameters({tessedit_pageseg_mode:'11'}))
+        const {data:retry}=await limit(worker.recognize(canvas,{}, {text:true,blocks:true}))
+        await limit(worker.setParameters({tessedit_pageseg_mode:'6'}))
+        raw+='\n第二次识别\n'+retry.text
+        const aligned=alignRows(retry.blocks)
+        for(const alternative of [aligned,retry.text]){
+          if(alternative&&candidates(alternative,state).length){
+            text=alternative
+            confidence=Math.min(80,retry.confidence)
+            break
+          }
+        }
+      }
       canvas.width=canvas.height=1
-      results.push({text:out.text,confidence:out.confidence})
+      results.push({text,raw,confidence,ms:Math.round(performance.now()-started)})
     }
     return results
   }finally{
@@ -55,6 +85,22 @@ export async function readScreens(files,progress=()=>{},signal){
     signal?.removeEventListener('abort',stop)
     await worker?.terminate()
   }
+}
+
+// Sparse OCR returns separate blocks for columns. Restore the visual row order.
+function alignRows(blocks=[]){
+  const lines=(blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines))
+  const rows=[]
+  for(const {bbox:b,text} of lines.sort((a,b)=>a.bbox.y0-b.bbox.y0)){
+    const mid=(b.y0+b.y1)/2
+    let row=rows.at(-1)
+    if(!row||Math.abs(row.mid-mid)>Math.min(row.h,b.y1-b.y0)*0.55){
+      row={mid,h:b.y1-b.y0,items:[]}
+      rows.push(row)
+    }
+    row.items.push({x:b.x0,text:text.trim()})
+  }
+  return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(i=>i.text).join(' ')).join('\n')
 }
 
 const compact=s=>s.normalize('NFKC').replace(/[ \t]+/g,' ').replace(/(?<=[\u3400-\u9fff]) (?=[\u3400-\u9fff])/g,'').replace(/(?<=\d) *([.,]) *(?=\d)/g,'$1').trim()
@@ -139,7 +185,7 @@ function layoutRows(lines,state){
     }
     return rows
   }
-  const header=lines.findIndex(s=>/金额.*昨日|名称.*金额.*持有/.test(s))
+  const header=lines.findIndex((s,i)=>/金额.*昨日|名称.*金额.*持有/.test(lines.slice(i,i+2).join(' '))&&/金额|名称/.test(s))
   const push=(raw,token,pending=false)=>{
     const name=fundName(raw),amount=readAmount(token)
     if(!amount||!/[\u3400-\u9fff]{2}/.test(name)||name.length>50||/市场热点|提示|查看|交易确认|产品推荐|卡号|\d{8}/.test(name))return
@@ -151,6 +197,10 @@ function layoutRows(lines,state){
       const line=lines[i]
       if(/更多产品|基金市场|去市场/.test(line))break
       const match=new RegExp('^(.{2,60}?)\\s+('+figure+')(?=\\s|$)').exec(line)
+      if(!match&&/^[\u3400-\u9fff]{2,24}[ACIEB]?$/.test(line)&&!/收益|金额|名称|昨日|交易|市值|余额/.test(line)){
+        const token=/^([\d,]+\.\d{2})(?:\s|$)/.exec(lines[i+1]||'')
+        if(token&&/\s+[+\-]/.test(lines[i+1]))push(line,token[1])
+      }
       if(!match||/^(定投|金选)|收益|交易|余额/.test(match[1]))continue
       const part=/^((?:\d+ETF联接)?\(QD[IDN1]+\)?[A-Z1]?)/i.exec(lines[i+1]||'')
       push(match[1]+(part?.[1]||''),match[2])
@@ -173,13 +223,15 @@ function layoutRows(lines,state){
 
 export function candidates(text,state){
   if(text.length>60000)throw Error('文字过长，请分批处理。')
+  text=text.normalize('NFKC').replace(/[“”‘’|丨]+/g,' ').replace(/([数额值价])\s*[:·]\s*(?=[¥￥\d])/g,'$1 ')
   const lines=text.split(/\r?\n/).map(compact).filter(Boolean)
   const all=lines.join('\n'),result=[]
   if(lines.length>2000)throw Error('识别内容过多，请裁剪后重试。')
   if(/港币|美元|港元|美金|\b(?:USD|HKD)\b/i.test(all))return []
   if(/截图更新资产|识别并核对|未识别到余额或持仓/.test(all))return []
   const layout=layoutRows(text.split(/\r?\n/).map(l=>l.normalize('NFKC').trim().replace(/(ETF[\u3400-\u9fff]{2,12})\s+[\u3400-\u9fff]{2,4}$/i,'$1')).map(compact).filter(Boolean),state)
-  if(layout)return layout
+  if(layout?.length)return layout
+  if(layout&&/信用卡|银行卡|我的持有|持仓基金/.test(all))return []
   const add=row=>{
     const account=suggest(state.accounts,all,row.type,row.code,state.holdings)
     result.push({...row,account})
@@ -206,6 +258,7 @@ export function candidates(text,state){
       const codes=[...new Set(matches.map(h=>h.position.security.code))]
       if(codes.length===1&&!codePattern.test(lines[i+1]||''))m=['',codes[0]]
     }
+    if(!m&&/^(?:股票|证券|基金)?名称\s*:?\s*[\u3400-\u9fff]{2,}/.test(line)&&!codePattern.test(lines[i+1]||'')&&/持股数量|持有份额|成本价/.test(lines.slice(i,i+5).join(' ')))m=['','']
     if(!m||/尾号|卡号|账号|余额|验证码|资产总额|总资产|身份证|手机号码|客户号|资金账号/.test(line))continue
     if(!/代码|股票|基金|份额|持股|持仓|成本价|证券|市值|单位成本/.test(all))continue
     if(m.index&&/(?:数量|份额|价格|金额|成本|市值|持仓|可用)\s*:?\s*$/.test(line.slice(0,m.index)))continue
@@ -224,11 +277,11 @@ export function candidates(text,state){
     const cost=get(block,totalPattern)
     const price=get(block,pricePattern)||tab?.price||''
     const value=get(block,'持仓市值|参考市值|市值|持有金额')||tab?.value||''
-    if(!quantity&&!unit&&!cost&&!value)continue
+    if(!quantity&&!unit&&!cost&&!value&&!price&&!title)continue
     const ambiguous=!cost&&!unit?get(block,'持仓成本|成本'):''
     const name=/(?:证券|基金|股票)?名称\s*:?\s*([\u3400-\u9fffa-zA-Z0-9]+)/.exec(block)?.[1]||title
     const fund=/基金代码|基金份额|单位净值|持有份额|场外基金/.test(block)
-    const sec=fund?null:marketCnyStockCode(code)
+    const sec=fund||!code?null:marketCnyStockCode(code)
     add({type:'position',code,name,quantity,unit,cost,price,value,ambiguous,security:sec?sec.market+'-'+sec.kind:fund?'fund-fund':''})
   }
   return result
@@ -307,7 +360,8 @@ export function planAssets(state,rows,at=time()){
     if(old&&r.name&&old.name!==r.name)warnings.push(r.code+' 截图名称与账本不一致，将保留账本名称 '+old.name+'。请核对代码。')
     if(!name||name.length>60||/验证码|账号|卡号|尾号|\d{8}/.test(name))throw Error('请填写简短的证券名称。')
     if(!old&&next.holdings.some(h=>h.accountId===a.id&&h.name===name))throw Error(name+' 已有同名持仓，请核对代码或手工持仓，避免重复。')
-    const quantity=parseUnits(r.quantity,{positive:true})
+    const quantity=!r.quantity&&old?old.position.quantity:parseUnits(r.quantity,{positive:true})
+    if(!r.quantity&&old)warnings.push(name+' 未读到数量，保留原数量。')
     if(['stock','etf'].includes(kind)&&quantity%1000000)throw Error(name+' 的股数或场内份额应为整数。')
     const price=parseUnits(r.price,{positive:true,optional:true})
     const unit=parseUnits(r.unit,{optional:true})
@@ -355,7 +409,7 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
     modal('截图更新资产',`<p class="small">选择银行、钱包或持仓截图，最多 10 张。图片只在本机识别，确认后仅写入账本字段。可直接选人民币账户整屏截图。只核对显示金额的项目。</p>
       <label class="field">选择截图<input type="file" name="screens" accept="image/png,image/jpeg,image/webp" multiple></label>
       <details><summary>也可粘贴截图文字</summary>${area('pasted','多个账户之间用空行隔开','',60000)}</details>
-      <p class="small" role="status" data-reading>支持带标签的余额、数量、单位成本、总成本、现价及部分持仓表格。缺失的持仓不会被清零。</p>`,async(f,form)=>{
+      <div data-diagnostics></div><p class="small" role="status" data-reading>支持带标签的余额、数量、单位成本、总成本、现价及部分持仓表格。缺失的持仓不会被清零。</p>`,async(f,form)=>{
       const files=[...form.elements.screens.files]
       if(!files.length&&!f.pasted.trim())throw Error('请选择图片或粘贴文字。')
       const dialog=form.closest('dialog')
@@ -363,18 +417,25 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
       const cancel=()=>controller.abort()
       dialog.addEventListener('close',cancel,{once:true})
       const label=form.querySelector('[data-reading]')
+      const startTime=performance.now()
+      const diagnostics=[]
+      const panel=()=>'<details><summary>识别诊断 · '+Math.round(performance.now()-startTime)+' 毫秒</summary><p class="small">仅本次查看，原文可能含私人信息。</p>'+diagnostics.map(d=>'<p class="break">'+esc(d.title)+'</p><div class="allocate-note break">'+esc(d.body)+'</div>').join('')+'</details>'
+      const show=()=>{form.querySelector('[data-diagnostics]').innerHTML=panel()}
       let docs
-      try{docs=await readScreens(files,t=>{label.textContent=t},controller.signal)}
-      catch{label.textContent='识图未完成。';throw Error('请检查图片格式、大小和离线资源，或粘贴相册提取的文字。')}
+      try{docs=await readScreens(files,t=>{label.textContent=t},controller.signal,current())}
+      catch(e){diagnostics.push({title:label.textContent+' 未完成',body:e.message});show();throw Error('识图失败，请展开识别诊断。')}
       finally{dialog.removeEventListener('close',cancel)}
       if(!dialog.open||!form.isConnected)return
       for(const text of f.pasted.trim().split(/\n\s*\n/))if(text)docs.push({text})
       if(docs.length>30)throw Error('请分批粘贴。')
       const rows=[],notes=[]
-      docs.forEach(({text,confidence},i)=>{
-        const found=candidates(text,current())
+      docs.forEach(({text,confidence,ms,raw},i)=>{
+        let found=[]
+        try{found=candidates(text,current())}catch(e){diagnostics.push({title:'解析失败',body:e.message})}
+        const reason=found.length?'匹配 '+found.length+' 项':!text.trim()?'未提取到文字':/美元|港币|港元|USD|HKD/.test(text)?'存在外币，停止自动匹配':'文字已提取，未匹配到可安全使用的字段'
+        diagnostics.push({title:'第 '+(i+1)+' 份 · '+reason+(ms==null?'':' · '+ms+' 毫秒'),body:'OCR 原文\n'+(raw??text)+'\n解析结果\n'+JSON.stringify(found.map(({account,...r})=>r),null,2)})
         if(found.some(r=>r.verify))notes.push('第 '+(i+1)+' 份仅列出有可读余额的卡，请核对尾号后勾选。')
-        if(!found.length)notes.push('第 '+(i+1)+' 份未识别到可用项目，请裁剪或补充文字。')
+        if(!found.length)notes.push('第 '+(i+1)+' 份未匹配，请查看诊断。')
         for(const row of found){
           const same=held(current(),row)
           if(same.length===1){
@@ -384,19 +445,20 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
           rows.push({...row,index:i+1,low:confidence!=null&&confidence<85})
         }
       })
-      if(!rows.length){label.textContent='请保留字段名和数值，例如「账户余额 123.45」。';throw Error('未识别到余额或持仓。请裁去无关区域，或粘贴带字段名的文字。')}
+      show()
+      if(!rows.length){label.textContent='没有可确认项目。';throw Error('请展开识别诊断查看原因。')}
       if(rows.length>100)throw Error('单次最多核对 100 项，请分批进行。')
       const funds=rows.filter(r=>r.type==='fund')
       for(const r of funds){
         r.conflict=funds.some(x=>x!==r&&fundKey(x.name)===fundKey(r.name))
-        r.checked=!r.conflict&&!r.pending
+        r.checked=!r.conflict&&!r.pending&&!r.low
       }
       if(funds.some(r=>r.conflict))notes.push('发现疑似同一基金的不同来源，已取消勾选。请核对后保留一项。')
       if(funds.length)notes.push('只取市值，不把收益当余额。选好每张图对应的账户，核对名称和 A、I 等类别。')
-      edit(rows,notes)
+      edit(rows,notes,panel())
     },'识别并核对')
   }
-  function edit(rows,notes){
+  function edit(rows,notes,diagnosis){
     const base=current()
     const cards=rows.map((r,i)=>{
       const list=base.accounts.filter(a=>eligible(a,r.type))
@@ -420,7 +482,7 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
       return `<section class="balance-row"><label class="check"><input type="checkbox" name="use${i}" ${checked?'checked':''} ${list.length?'':'disabled'}>第 ${r.index} 份 · ${esc(title)}${r.low?' · 请仔细核对':''}</label>
         ${list.length?select('account'+i,'对应账户',choices,r.account)+fields:notice(r.type==='total'?'合计不再叠加到持仓计价账户。':r.type==='cash'?'仅持仓计价账户可单独更新现金。':'请先建立相应账户。')}</section>`
     }).join('')
-    modal('核对识别结果',`<p class="small">只更新勾选项。核对金额、小数点及账户，隐藏余额和未显示的持仓保持不变。</p>${notes.map(notice).join('')}${cards}`,async f=>{
+    modal('核对识别结果',`<p class="small">只更新勾选项。核对金额、小数点及账户，隐藏余额和未显示的持仓保持不变。</p>${diagnosis}${notes.map(notice).join('')}${cards}`,async f=>{
       if(current()!==base)throw Error('账本有变化，请重新识别。')
       const edited=rows.map((r,i)=>{
         const out={...r,checked:!!f['use'+i]}
@@ -456,7 +518,7 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
           }catch(err){undo=previous;throw err}
           close()
         },'确认更新')
-      document.querySelector('dialog[open] [data-return]').onclick=()=>edit(edited,notes)
+      document.querySelector('dialog[open] [data-return]').onclick=()=>edit(edited,notes,diagnosis)
     },'预览变动')
   }
   return {canUndo,start,undoLast}

@@ -142,3 +142,10 @@ test('市值快照保留原代码、数量、成本，重复导入不增仓',()=
   validate(updated)
   assert.throws(()=>planAssets(updated,[entry],at),/无需重复/)
 })
+
+test('全屏中文 OCR 列间引号与缺失成本',()=>{
+ const s=fixture()
+ assert.equal(candidates('支付宝基金\n名称 金额/昨日收益 持有收益/率\n虚构债券”345.12 ”+2.32',s)[0].amount,'345.12')
+ const p=candidates('证券账户\n模拟证券 600123\n现价 9.53',s)[0]
+ assert.deepEqual([p.quantity,p.unit,p.cost,p.price],['','','','9.53'])
+})
