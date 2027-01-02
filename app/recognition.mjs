@@ -30,7 +30,7 @@ export async function readScreens(files,progress=()=>{},signal){
       progress('正在识别第 '+(results.length+1)+' / '+files.length+' 张…')
       const bitmap=await limit(createImageBitmap(file))
       const canvas=document.createElement('canvas')
-      const scale=Math.min(2,1650/bitmap.width,3800/bitmap.height)
+      const scale=Math.min(1,1100/bitmap.width,2400/bitmap.height)
       canvas.width=Math.round(bitmap.width*scale)
       canvas.height=Math.round(bitmap.height*scale)
       const ctx=canvas.getContext('2d')
@@ -74,7 +74,7 @@ function suggest(accounts,text,type,code,holdings){
   return list.length===1?list[0].id:''
 }
 export function eligible(a,type){
-  if(type==='position')return a.kind==='invest'
+  if(type==='position'||type==='fund')return a.kind==='invest'
   if(type==='cash')return tracked(a)
   if(type==='total')return a.kind==='invest'&&!tracked(a)
   return a.kind!=='debt'&&!tracked(a)
@@ -99,18 +99,93 @@ function tableRow(line,keys){
   return obj
 }
 
+// Recognize rows only inside a known layout. A price, daily gain or return
+// must never fill a missing market value.
+const figure=String.raw`(?:\d{1,3}(?:[.,;]+\d{3})+|\d+)\.\d{2}`
+function readAmount(token){
+  const value=token.replace(/[.,;]+(?=\d{3}(?:[.,;]|$))/g,'')
+  if(!/^\d+\.\d{2}$/.test(value))return ''
+  try{return cents(value)>0?value:''}catch{return ''}
+}
+function fundName(raw){
+  return raw.replace(/(\d)O(?=ETF)/gi,'$10')
+    .replace(/\s*\(QD[I1DN]+\)?\s*人?\s*([ACIEB1]?).*$/i,(_,suffix)=>'(QDII)'+(suffix==='1'?'I':suffix.toUpperCase()))
+    .split(/\s+(?=[\u3400-\u9fff]{2,4}$)/)[0].replace(/\s+/g,'').trim()
+}
+export const fundKey=s=>compact(s).toUpperCase().replace(/发起式?|[\s()·-]/g,'')
+function layoutRows(lines,state){
+  const text=lines.join('\n')
+  const rows=[]
+  const card=/银行卡|账户总览|储蓄卡|龙卡通/.test(text)&&/可用余额|可用金额/.test(text)
+  if(card&&/\(\d{4}\)/.test(text)){
+    let tail='',bank=''
+    for(const [i,line] of lines.entries()){
+      const found=/\((\d{4})\)/.exec(line)
+      if(found){
+        tail=found[1]
+        bank=line.match(/[\u3400-\u9fff]{2,6}银行/)?.[0]||''
+      }
+      if(!tail||!/可用(?:余额|金额)/.test(line))continue
+      const rest=line.split(/可用(?:余额|金额)/).at(-1)
+      const next=lines[i+1]||''
+      const token=new RegExp('(?:^|[¥￥: )])('+figure+')(?![\\d.%万亿])').exec(rest)?.[1]||
+        new RegExp('^[¥￥]?\\s*('+figure+')(?=\\s|元|$)').exec(next)?.[1]
+      const amount=token&&!/查询|\*{2}|额度|应还|信用卡/.test(rest)?readAmount(token):''
+      if(amount){
+        const label=bank+' 尾号'+tail+' · 可用余额'
+        rows.push({type:'balance',label,amount,account:suggest(state.accounts,label,'balance','',state.holdings),verify:true})
+      }
+      tail=''
+    }
+    return rows
+  }
+  const header=lines.findIndex(s=>/金额.*昨日|名称.*金额.*持有/.test(s))
+  const push=(raw,token,pending=false)=>{
+    const name=fundName(raw),amount=readAmount(token)
+    if(!amount||!/[\u3400-\u9fff]{2}/.test(name)||name.length>50||/市场热点|提示|查看|交易确认|产品推荐|卡号|\d{8}/.test(name))return
+    const matches=state.holdings.filter(h=>fundKey(h.name)===fundKey(name))
+    rows.push({type:'fund',label:'基金市值',name,amount,pending,account:matches.length===1?matches[0].accountId:''})
+  }
+  if(header>=0&&/我的持有|持有收益|基金/.test(text)){
+    for(let i=header+1;i<lines.length;i++){
+      const line=lines[i]
+      if(/更多产品|基金市场|去市场/.test(line))break
+      const match=new RegExp('^(.{2,60}?)\\s+('+figure+')(?=\\s|$)').exec(line)
+      if(!match||/^(定投|金选)|收益|交易|余额/.test(match[1]))continue
+      const part=/^((?:\d+ETF联接)?\(QD[IDN1]+\)?[A-Z1]?)/i.exec(lines[i+1]||'')
+      push(match[1]+(part?.[1]||''),match[2])
+    }
+    return rows
+  }
+  if(/资产市值/.test(text)&&/单位净值/.test(text)&&/持仓基金|持仓收益/.test(text)){
+    for(const [i,line] of lines.entries()){
+      if(!/^资产市值/.test(line))continue
+      const nav=lines[i-1]||''
+      if(!/单位净值/.test(nav))continue
+      const pending=/确认中|待确认/.test(lines[i-2]||'')
+      const token=new RegExp('^[¥￥]?\\s*('+figure+')(?=\\s|$)').exec(lines[i+1]||'')?.[1]
+      if(token)push(lines[i-(pending?3:2)]||'',token,pending)
+    }
+    return rows
+  }
+  return null
+}
+
 export function candidates(text,state){
   if(text.length>60000)throw Error('文字过长，请分批处理。')
   const lines=text.split(/\r?\n/).map(compact).filter(Boolean)
   const all=lines.join('\n'),result=[]
   if(lines.length>2000)throw Error('识别内容过多，请裁剪后重试。')
   if(/港币|美元|港元|美金|\b(?:USD|HKD)\b/i.test(all))return []
+  if(/截图更新资产|识别并核对|未识别到余额或持仓/.test(all))return []
+  const layout=layoutRows(text.split(/\r?\n/).map(l=>l.normalize('NFKC').trim().replace(/(ETF[\u3400-\u9fff]{2,12})\s+[\u3400-\u9fff]{2,4}$/i,'$1')).map(compact).filter(Boolean),state)
+  if(layout)return layout
   const add=row=>{
     const account=suggest(state.accounts,all,row.type,row.code,state.holdings)
     result.push({...row,account})
     if(result.length>100)throw Error('单张截图最多支持 100 个项目。')
   }
-  const labels='可用余额|账户余额|卡内余额|人民币余额|活期余额|资金余额|可用资金|现金余额|资金可用|总资产|资产总额|总金额|零钱通|余额宝|微信零钱|零钱|(?<![总证券股票冻结昨日])余额'
+  const labels='可用金额|可用余额|账户余额|卡内余额|人民币余额|活期余额|资金余额|可用资金|现金余额|资金可用|总资产|资产总额|总金额|零钱通|余额宝|微信零钱|零钱|(?<![总证券股票冻结昨日])余额'
   const pattern=new RegExp('('+labels+')\\s*(?:\\((?:元|人民币|人民币元|CNY)\\))?\\s*:?\\s*(?:人民币)?\\s*[¥￥]?\\s*('+number+')(?!\\s*(?:万|亿|%))','g')
   const broker=/证券|券商|持仓|可用资金|股票|成本价/.test(all)
   for(const m of all.matchAll(pattern)){
@@ -172,6 +247,41 @@ export function planAssets(state,rows,at=time()){
   for(const r of rows){
     const a=next.accounts.find(a=>a.id===r.account)
     if(!a||!eligible(a,r.type))throw Error('请为勾选项选择对应账户。持仓计价账户只能填未投资现金，手填投资账户使用总额。')
+    if(r.type==='fund'){
+      const name=r.name.trim(),value=cents(r.amount)
+      if(!name||name.length>60||/卡号|验证码|账号|\d{8}/.test(name)||!value)throw Error('请核对基金名称和市值。')
+      const k=fundKey(name)
+      if(!k||seen.has('fund:'+k))throw Error('同名基金可能重复，请只保留一个来源。确属不同持仓可分批核对。')
+      seen.add('fund:'+k)
+      const matches=next.holdings.filter(h=>h.accountId===a.id&&fundKey(h.name)===k)
+      const old=r.target?next.holdings.find(h=>h.id===r.target&&h.accountId===a.id):matches[0]
+      if((r.target&&!old)||matches.length>1||matches.length&&old!==matches[0])throw Error('请核对 '+name+' 的归属账户和已有持仓。')
+      if(old&&seen.has('hold:'+old.id))throw Error('同一持仓不能更新两次。')
+      if(old)seen.add('hold:'+old.id)
+      if(old?.position){
+        const sec=old.position.security
+        const id=JSON.stringify([a.id,sec.code+'-'+marketId(old)])
+        if(seen.has(id)||!old.position.quantity)throw Error('持仓已重复或已清仓，请核对。')
+        seen.add(id)
+      }
+      if(old?.value===value)continue
+      const title=old?.name||name
+      if(old&&k!==fundKey(title))warnings.push(name+' 将更新至 '+title+'，请核对份额类别。')
+      changes.push([a.name+' · '+title,old?money(old.value):'新增手工持仓',money(value)])
+      if(old){
+        old.value=value;old.at=at
+        if(old.position){
+          old.position.quote={kind:'adjusted',price:null,date:at.slice(0,10),at:null,source:'截图市值'}
+          warnings.push('只更新市值，份额与成本不变。刷新行情会按账本份额重算。')
+        }
+      }else{
+        next.holdings.push({id:uid(),name,accountId:a.id,category:'基金',value,at})
+        warnings.push('新增手工持仓，请核对是否与已有持仓重名或重复。')
+      }
+      if(tracked(a))setPortfolioCash(next,a.id,a.portfolioCash,at)
+      else warnings.push(a.name+' 采用手填余额，更新明细不改变总额。')
+      continue
+    }
     const key=JSON.stringify([a.id,r.type==='position'?r.code+'-'+r.security:'balance'])
     if(seen.has(key))throw Error(a.name+' 有重复项目，请保留其中一项。')
     seen.add(key)
@@ -242,7 +352,7 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
   }
   function start(){
     if(!current().accounts.some(a=>a.kind!=='debt'))throw Error('请先添加一个资金或投资账户。')
-    modal('截图更新资产',`<p class="small">选择银行、钱包或持仓截图，最多 10 张。图片只在本机识别，确认后仅写入账本字段。请使用最新人民币页面，裁去姓名、卡号和无关区域。</p>
+    modal('截图更新资产',`<p class="small">选择银行、钱包或持仓截图，最多 10 张。图片只在本机识别，确认后仅写入账本字段。可直接选人民币账户整屏截图。只核对显示金额的项目。</p>
       <label class="field">选择截图<input type="file" name="screens" accept="image/png,image/jpeg,image/webp" multiple></label>
       <details><summary>也可粘贴截图文字</summary>${area('pasted','多个账户之间用空行隔开','',60000)}</details>
       <p class="small" role="status" data-reading>支持带标签的余额、数量、单位成本、总成本、现价及部分持仓表格。缺失的持仓不会被清零。</p>`,async(f,form)=>{
@@ -263,6 +373,7 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
       const rows=[],notes=[]
       docs.forEach(({text,confidence},i)=>{
         const found=candidates(text,current())
+        if(found.some(r=>r.verify))notes.push('第 '+(i+1)+' 份仅列出有可读余额的卡，请核对尾号后勾选。')
         if(!found.length)notes.push('第 '+(i+1)+' 份未识别到可用项目，请裁剪或补充文字。')
         for(const row of found){
           const same=held(current(),row)
@@ -275,6 +386,13 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
       })
       if(!rows.length){label.textContent='请保留字段名和数值，例如「账户余额 123.45」。';throw Error('未识别到余额或持仓。请裁去无关区域，或粘贴带字段名的文字。')}
       if(rows.length>100)throw Error('单次最多核对 100 项，请分批进行。')
+      const funds=rows.filter(r=>r.type==='fund')
+      for(const r of funds){
+        r.conflict=funds.some(x=>x!==r&&fundKey(x.name)===fundKey(r.name))
+        r.checked=!r.conflict&&!r.pending
+      }
+      if(funds.some(r=>r.conflict))notes.push('发现疑似同一基金的不同来源，已取消勾选。请核对后保留一项。')
+      if(funds.length)notes.push('只取市值，不把收益当余额。选好每张图对应的账户，核对名称和 A、I 等类别。')
       edit(rows,notes)
     },'识别并核对')
   }
@@ -283,24 +401,49 @@ export function assetReader({current,modal,close,commit,esc,notice,select,input,
     const cards=rows.map((r,i)=>{
       const list=base.accounts.filter(a=>eligible(a,r.type))
       const choices=Object.fromEntries([['','请选择账户'],...list.map(a=>[a.id,a.name])])
+      if(r.type==='fund'){
+        const group=rows.filter(x=>x.type==='fund'&&x.index===r.index)
+        const accounts=[...new Set(group.map(x=>x.account).filter(Boolean))]
+        const options=Object.fromEntries([['','按名称匹配，否则新增手工持仓'],...base.holdings.map(h=>[h.id,base.accounts.find(a=>a.id===h.accountId)?.name+' · '+h.name])])
+        const top=r===group[0]?'<h3>第 '+r.index+' 份 · 基金市值</h3>'+select('group'+r.index,'这张图的投资账户',choices,accounts.length===1?accounts[0]:'')+
+          select('mode'+r.index,'更新方式',{detail:'更新持仓明细',sum:'仅用所选合计更新手填余额'},r.mode||'detail'):''
+        return top+`<section class="balance-row"><label class="check"><input type="checkbox" name="use${i}" ${r.checked?'checked':''}>${r.conflict?'疑似重复 · ':''}${r.pending?'有交易确认中 · ':''}${esc(r.name)}</label>
+          ${input('amount'+i,'市值（元）',r.amount,{decimal:true})}<details><summary>改名或匹配已有持仓</summary>${input('name'+i,'基金名称',r.name)}${select('target'+i,'更新指定持仓',options,r.target||'')}</details></section>`
+      }
       const stock=r.type==='position'
       const fields=stock?(r.ambiguous?notice('截图中的成本 '+r.ambiguous+' 未标明单位，请确认后填入下方对应一栏。'):'')+select('security'+i,'市场与品种',{'':'请选择品种',...markets},r.security)+
         grid(input('code'+i,'代码',r.code),input('name'+i,'名称',r.name))+
         grid(...[['quantity','持有股数 / 份额'],['unit','单位成本'],['cost','总成本（元）'],['price','现价 / 净值'],['value','参考市值（校验）']].map(([k,l])=>input(k+i,l,r[k],{decimal:true}))):
         input('amount'+i,r.type==='cash'?'未投资现金（元）':'余额（元）',r.amount,{decimal:true})
       const title=stock?'持仓':r.label
-      const checked=r.checked??(!!r.account&&!r.low&&r.type==='balance'&&Number(r.amount)>0&&rows.filter(x=>x.account===r.account).length===1)
+      const checked=r.checked??(!!r.account&&!r.verify&&!r.low&&r.type==='balance'&&Number(r.amount)>0&&rows.filter(x=>x.account===r.account).length===1)
       return `<section class="balance-row"><label class="check"><input type="checkbox" name="use${i}" ${checked?'checked':''} ${list.length?'':'disabled'}>第 ${r.index} 份 · ${esc(title)}${r.low?' · 请仔细核对':''}</label>
         ${list.length?select('account'+i,'对应账户',choices,r.account)+fields:notice(r.type==='total'?'合计不再叠加到持仓计价账户。':r.type==='cash'?'仅持仓计价账户可单独更新现金。':'请先建立相应账户。')}</section>`
     }).join('')
-    modal('核对识别结果',`<p class="small">勾选要更新的项目。核对股数和成本，避免将可用股数当成持股总数。价格按今天手工估值。</p>${notes.map(notice).join('')}${cards}`,async f=>{
+    modal('核对识别结果',`<p class="small">只更新勾选项。核对金额、小数点及账户，隐藏余额和未显示的持仓保持不变。</p>${notes.map(notice).join('')}${cards}`,async f=>{
       if(current()!==base)throw Error('账本有变化，请重新识别。')
       const edited=rows.map((r,i)=>{
         const out={...r,checked:!!f['use'+i]}
         for(const k of ['account','amount','code','name','security','quantity','unit','cost','price','value'])if(k+i in f)out[k]=f[k+i].trim()
+        if(r.type==='fund')Object.assign(out,{account:f['group'+r.index],mode:f['mode'+r.index],target:f['target'+i]})
         return out
       })
-      const {next,changes,warnings}=planAssets(base,edited.filter(r=>r.checked))
+      const selected=edited.filter(r=>r.checked), sums=new Map(), keys=new Set()
+      const details=selected.filter(r=>{
+        if(r.type!=='fund')return true
+        const k=fundKey(r.name)
+        if(keys.has(k))throw Error('检测到同名基金，请只选一个来源。')
+        keys.add(k)
+        if(r.mode!=='sum')return true
+        const value=cents(r.amount)
+        if(!value)throw Error('请核对基金金额。')
+        sums.set(r.index,{account:r.account,type:'total',sum:value+(sums.get(r.index)?.sum||0)})
+        return false
+      })
+      for(const total of sums.values())details.push({...total,amount:(total.sum/100).toFixed(2)})
+      const {next,changes,warnings}=planAssets(base,details)
+      if(selected.some(r=>r.conflict||r.pending))warnings.push('已选疑似重复或交易确认中的基金，请确认来源并核对份额类别。')
+      if(sums.size)warnings.push('所选市值之和将替换手填账户全部余额，请确认没有遗漏其他持仓或现金。')
       const list=changes.map(([name,before,after])=>`<section class="balance-row"><h3>${esc(name)}</h3><p class="small">原来　${esc(before)}</p><strong>更新　${esc(after)}</strong></section>`).join('')
       modal('确认资产变动',list+warnings.map(notice).join('')+
         (warnings.length?'<label class="check"><input type="checkbox" required>已核对上述提示</label>':'')+
